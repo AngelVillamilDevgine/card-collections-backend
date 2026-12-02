@@ -192,6 +192,18 @@ const TABLE_DEFINITIONS = [
      CONSTRAINT photo_de_listing FOREIGN KEY (listing_id)
        REFERENCES listing(id) ON DELETE CASCADE
    ) ${TABLE_OPTIONS}`,
+
+  /* CUÁNTAS FOTOS SUBIÓ CADA CUENTA CADA DÍA. Sólo suma: una foto borrada no deja fila en
+     `listing_photo`, y lo que acá se cuida —las operaciones del bucket— ya se gastó igual.
+     Es de donde salen los dos topes diarios de market.js. */
+  `CREATE TABLE IF NOT EXISTS photo_upload (
+     day        DATE         NOT NULL,
+     usuario_id INT UNSIGNED NOT NULL,
+     n          INT UNSIGNED NOT NULL DEFAULT 0,
+     PRIMARY KEY (day, usuario_id),
+     CONSTRAINT upload_de_usuario FOREIGN KEY (usuario_id)
+       REFERENCES usuario(id) ON DELETE CASCADE
+   ) ${TABLE_OPTIONS}`,
 ]
 
 /* La URL lleva la contraseña del MySQL, así que en producción no viaja como variable

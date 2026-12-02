@@ -14,7 +14,7 @@ import { validateProfile, readProfile, saveProfile } from './profile.js'
 import { validateNotice, noticeFor, markNoticeSeen, publishNotice, repeatNotice, turnOffNotice, listNotices } from './notices.js'
 import {
   validateListing, createListing, addPhoto, removePhoto, publishListing, setListingStatus, deleteListing,
-  listListings, listPendingListings, moderateListing, PHOTO_MAX_BYTES,
+  listListings, listPendingListings, moderateListing, findListing, shareOf, countPending, PHOTO_MAX_BYTES,
 } from './market.js'
 import { createPhotoStore, readPhotoConfig } from './photos.js'
 import { readCollection, saveCard, saveCards, replaceCollection, validateCard, validateBatch, validateReplacement, isValidCardKey } from './collection.js'
@@ -42,10 +42,15 @@ const ALLOWED_ORIGINS = (process.env.DBZ_ORIGENES ?? 'http://localhost:5173')
   .split(',').map((o) => o.trim()).filter(Boolean)
 
 const isAdmin = (username) => ADMINS.includes(String(username).toLowerCase())
-/* Quién puede usar el Mercado mientras está en construcción: los admins. Es UNA función
-   porque de acá salen las dos cosas que tienen que coincidir: el `market` de /api/yo, que
-   le enciende el botón, y la puerta de cada ruta de /api/market/. */
-const canUseMarket = (username) => isAdmin(username)
+/* Quién puede usar el Mercado. Es UNA función porque de acá salen las dos cosas que tienen
+   que coincidir: el `market` de /api/yo, que le enciende el botón, y la puerta de cada ruta
+   de /api/market/.
+
+   DESDE EL 2026-12-02 ESTÁ ABIERTO A TODOS, en beta (Angel: «ponele el cartelito de Beta al
+   mercado y lanzalo»). Mientras estuvo en construcción esto era `isAdmin(username)`: para
+   volver a cerrarlo, es reponer eso y nada más. Lo que sigue siendo sólo del admin es la
+   revisión (`/api/admin/market/…`): las publicaciones de los demás salen a revisión. */
+const canUseMarket = () => true
 
 /* `photoStore` es dónde se guardan las fotos del Mercado (photos.js). Sale del entorno, y
    los tests le pasan uno de mentira. Si no hay —falta el secret o el dominio—, la API anda
@@ -393,13 +398,16 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
       usuario: request.user.usuario,
       admin,
       mustChange: Number(request.user.must_change) === 1,
-      /* EL MERCADO ESTÁ EN CONSTRUCCIÓN (2026-12-02): el botón lo ven todos, pero sólo se
-         le enciende a quien tenga esto en true, que por ahora son los admins. Lo decide el
-         servidor y no el front, porque el día que se abra para todos es un cambio acá. */
+      /* SI ESTA CUENTA PUEDE USAR EL MERCADO. Desde el 2026-12-02, todas (está en beta). Lo
+         decide el servidor y no el front: mientras estuvo en construcción era sólo el admin,
+         y abrirlo fue cambiar `canUseMarket`, sin tocar el front. */
       market: canUseMarket(request.user.usuario),
       /* Si la consulta falla, la app tiene que andar igual: un aviso que no se puede leer
          no puede ser motivo de que no entres a tus cartas. */
       ...(admin ? { salud: await readHealth(pool).catch(() => null) } : {}),
+      /* Cuántas publicaciones esperan que el admin las revise: con esto el botón del Mercado
+         le muestra el número en la app, sin tener que entrar a mirar. */
+      ...(admin ? { marketPending: await countPending(pool).catch(() => 0) } : {}),
       ...(notice ? { notice } : {}),
     }
   })
@@ -457,10 +465,9 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
   })
 
   /* --- El Mercado ------------------------------------------------------------------ */
-  /* EN CONSTRUCCIÓN (2026-12-02): entra sólo quien `canUseMarket` deja pasar, que hoy son
-     los admins. A cualquier otro, el MISMO 404 que una dirección que no existe: el botón ya
-     le dice «Pronto», y la API no tiene por qué confirmarle qué hay detrás. El día que se
-     abra, cambia esa función y nada más. Las reglas viven en market.js. */
+  /* ABIERTO A TODOS, EN BETA, desde el 2026-12-02. Cada ruta sigue pasando por `canUseMarket`:
+     si hubiera que volver a cerrarlo, a quien no entra le toca el MISMO 404 que una dirección
+     que no existe. Las reglas viven en market.js. */
   const sendResult = (reply, result, body) =>
     result.error
       ? reply.code(result.status ?? 400).send({ error: result.error, ...(result.code ? { code: result.code } : {}) })
@@ -470,6 +477,13 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
     if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
     const { collection, kind, mine } = request.query ?? {}
     return { listings: await listListings(pool, photoStore, { viewerId: request.user.id, mine: mine === '1', collection, kind }) }
+  })
+
+  /* Una sola, por su número: es a donde llega quien abrió un enlace compartido. */
+  app.get('/api/market/listings/:id', { preHandler: requireSession }, async (request, reply) => {
+    if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
+    const listing = await findListing(pool, photoStore, request.params.id, { viewerId: request.user.id, admin: isAdmin(request.user.usuario) })
+    return listing ? { listing } : reply.callNotFound()
   })
 
   app.post('/api/market/listings', { preHandler: requireSession }, async (request, reply) => {
@@ -482,12 +496,17 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
 
   /* Una foto por pedido, como el archivo pelado. Lo que no llegó como imagen —o sea, lo
      que no pasó por el lector de imágenes de arriba— no es un Buffer y se rechaza acá. */
-  app.post('/api/market/listings/:id/photos', { preHandler: requireSession }, async (request, reply) => {
+  /* LA SESIÓN SE MIRA EN `onRequest` Y NO EN `preHandler`, sólo en esta ruta: `preHandler`
+     corre DESPUÉS de leer el cuerpo, o sea que sin sesión el servidor igual se tragaba hasta
+     800 KB por pedido antes de contestar 401. Así, a quien no tiene sesión no se le lee nada. */
+  app.post('/api/market/listings/:id/photos', { onRequest: requireSession }, async (request, reply) => {
     if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
     if (!Buffer.isBuffer(request.body)) return reply.code(400).send({ error: 'Mandá la foto como imagen.' })
     const result = await addPhoto(pool, photoStore, request.user.id, request.params.id, request.body)
     /* El techo del bucket cortó una subida: que quede en el log, además del aviso del panel. */
     if (result.code === 'storage') request.log.warn({ by: request.user.usuario }, 'las fotos llegaron al techo: subida rechazada')
+    if (result.code === 'uploads' || result.code === 'uploads-day')
+      request.log.warn({ by: request.user.usuario, code: result.code }, 'tope diario de subidas: subida rechazada')
     return sendResult(reply, result, { photo: result.photo })
   })
 
@@ -516,6 +535,14 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
     const result = await deleteListing(pool, photoStore, request.params.id, { userId: request.user.id, admin })
     if (!result.error && admin) request.log.info({ by: request.user.usuario, listing: request.params.id }, 'publicación borrada')
     return sendResult(reply, result, { ok: true })
+  })
+
+  /* LA VISTA PREVIA AL COMPARTIR. Pública y sin sesión: la pide la función de Pages que arma
+     la tarjeta (`functions/p/[id].js` en el front), no una persona. Sólo lo publicado, y sólo
+     título, precio y portada (ver `shareOf`). El 404 es el de siempre. */
+  app.get('/api/market/share/:id', async (request, reply) => {
+    const listing = await shareOf(pool, photoStore, request.params.id)
+    return listing ?? reply.callNotFound()
   })
 
   /* LA REVISIÓN A MANO, que es de Angel: «yo tengo que aprobar a mano las publicaciones por

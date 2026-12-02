@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { createDbPool, prepareSchema } from '../src/db.js'
 import {
   validateListing, createListing, publishListing, moderateListing, listListings, listPendingListings,
-  addPhoto, storageUsed, STORAGE_LIMIT_BYTES,
+  addPhoto, storageUsed, uploadsToday, shareOf, STORAGE_LIMIT_BYTES, UPLOADS_PER_ACCOUNT_PER_DAY, UPLOADS_PER_DAY,
   MAX_PHOTOS, MAX_OPEN_LISTINGS, TITLE_MAX, PRICE_MAX,
 } from '../src/market.js'
 import { sniffImage, createPhotoStore } from '../src/photos.js'
@@ -127,25 +127,52 @@ test('qué imagen es se decide por los bytes, no por lo que dice quien la manda'
 
 // ------------------------------------------------------------ la puerta
 
-test('LA IMPORTANTE: mientras está en construcción, a quien no es admin TODO el mercado le da el 404 de siempre', async () => {
+test('LA IMPORTANTE: el mercado está abierto a cualquiera con sesión, y la REVISIÓN sigue siendo sólo del admin', async () => {
   const boss = await register(BOSS)
   const ana = await register(ANA)
-  const id = await (async () => { await withProfile(boss); return live(boss) })()
+  await withProfile(ana)
+  assert.equal((await app.inject({ url: '/api/yo', headers: auth(ana) })).json().market, true)
+
+  /* Quien no es admin entra, crea, sube y publica — y lo suyo sale a revisión, no al feed. */
+  const id = (await create(ana)).json().id
+  assert.equal((await upload(ana, id)).statusCode, 200)
+  const published = await publish(ana, id)
+  assert.equal(published.json().status, 'pending')
+  assert.deepEqual(await feed(ana), [], 'en revisión no la ve nadie en el feed, ni ella')
+  assert.equal((await feed(ana, '?mine=1'))[0].status, 'pending')
+
+  /* Pero revisar no puede: el MISMO 404 que una dirección que no existe. */
   const missing = (await app.inject({ method: 'GET', url: '/api/no-existe', headers: auth(ana) })).json()
-  for (const [method, url, payload] of [
-    ['GET', '/api/market/listings'], ['POST', '/api/market/listings', CARD],
-    ['POST', `/api/market/listings/${id}/publish`], ['POST', `/api/market/listings/${id}/status`, { status: 'paused' }],
-    ['DELETE', `/api/market/listings/${id}`], ['DELETE', `/api/market/listings/${id}/photos/1`],
+  for (const [method, url] of [
     ['GET', '/api/admin/market/pending'], ['POST', `/api/admin/market/listings/${id}/approve`], ['POST', `/api/admin/market/listings/${id}/reject`],
   ]) {
-    const r = await app.inject({ method, url, payload, headers: auth(ana) })
+    const r = await app.inject({ method, url, headers: auth(ana) })
     assert.equal(r.statusCode, 404, `${method} ${url}`)
     assert.deepEqual(r.json(), missing, `${method} ${url}: el mismo cuerpo que una dirección que no existe`)
   }
-  assert.equal((await upload(ana, id)).statusCode, 404)
-  assert.equal((await feed(boss)).length, 1, 'y no le tocó nada a la publicación')
+  assert.equal((await feed(ana, '?mine=1'))[0].status, 'pending', 'y no se aprobó sola')
+
+  /* El admin se entera sin abrir el Mercado: el número viaja en su /api/yo, y sólo en el suyo. */
+  assert.equal((await app.inject({ url: '/api/yo', headers: auth(boss) })).json().marketPending, 1)
+  assert.equal((await app.inject({ url: '/api/yo', headers: auth(ana) })).json().marketPending, undefined)
+  const ok = await app.inject({ method: 'POST', url: `/api/admin/market/listings/${id}/approve`, headers: auth(boss) })
+  assert.equal(ok.statusCode, 200)
+  assert.equal((await feed(boss)).length, 1)
+  assert.equal((await app.inject({ url: '/api/yo', headers: auth(boss) })).json().marketPending, 0)
 })
 
+test('sin sesión no se sube nada: la foto ni se lee', async () => {
+  const boss = await register(BOSS)
+  const id = (await create(boss)).json().id
+  const r = await app.inject({ method: 'POST', url: `/api/market/listings/${id}/photos`, payload: JPEG, headers: { 'content-type': 'image/jpeg' } })
+  assert.equal(r.statusCode, 401)
+  assert.equal(r.json().sesion, true)
+  /* Con un cuerpo MÁS GRANDE que el techo también es 401 y no 413: la sesión se mira antes
+     de leer el cuerpo, así que a quien no entró no se le lee ni el tamaño. */
+  const big = await app.inject({ method: 'POST', url: `/api/market/listings/${id}/photos`, payload: Buffer.alloc(900 * 1024, 1), headers: { 'content-type': 'image/jpeg' } })
+  assert.equal(big.statusCode, 401)
+  assert.equal(stored.size, 0)
+})
 test('sin sesión no hay mercado', async () => {
   assert.equal((await app.inject({ method: 'GET', url: '/api/market/listings' })).statusCode, 401)
 })
@@ -313,8 +340,8 @@ test(`hay un techo de ${MAX_OPEN_LISTINGS} publicaciones abiertas por cuenta`, a
 // ------------------------------------------------------------ la revisión a mano
 
 test('la de quien NO es admin sale a revisión, no al feed, y la aprueba o la rechaza el admin', async () => {
-  /* Por HTTP no se puede llegar acá todavía —al mercado entran sólo admins—, así que se
-     prueba con las funciones: es el camino que va a correr el día que se abra. */
+  /* Con las funciones, para armar dos pendientes sin subir fotos de verdad. El camino por
+     HTTP está en «LA IMPORTANTE», arriba. */
   const boss = await register(BOSS)
   const ana = await register(ANA)
   await withProfile(ana)
@@ -439,9 +466,154 @@ test('cuánto llevan ocupado las fotos viaja en la salud, sólo para el admin', 
   await upload(token, id)
   await upload(token, id)
   const me = (await app.inject({ url: '/api/yo', headers: auth(token) })).json()
-  assert.deepEqual(me.salud.fotos.valor, { bytes: JPEG.length * 2, tope: STORAGE_LIMIT_BYTES })
+  assert.deepEqual(me.salud.fotos.valor, { bytes: JPEG.length * 2, tope: STORAGE_LIMIT_BYTES, subidas: 2, topeSubidas: UPLOADS_PER_DAY })
   /* Ocho gigas: por debajo de los diez que entran gratis, con margen. */
   assert.equal(STORAGE_LIMIT_BYTES, 8 * 1024 ** 3)
   const ana = await register(ANA)
   assert.equal((await app.inject({ url: '/api/yo', headers: auth(ana) })).json().salud, undefined)
+})
+
+/* LOS TOPES DE SUBIDAS POR DÍA (2026-12-02): lo que cuida las OPERACIONES del bucket. Un bot que
+   sube y borra en loop no llena nada, pero cada subida se paga. Se cuenta el intento, y la foto
+   borrada sigue contando. Los topes de verdad son 40 por cuenta y 3000 entre todas. */
+test('EL TOPE POR CUENTA: pasado el cupo del día no sube más, aunque haya borrado las anteriores', async () => {
+  const token = await register(BOSS)
+  const [[{ id: userId }]] = await pool.query('SELECT id FROM usuario WHERE usuario = ?', [BOSS])
+  const id = (await create(token)).json().id
+  const limits = { perAccount: 3, perDay: 100 }
+  const first = await addPhoto(pool, memoryStore(), userId, id, JPEG, limits)
+  assert.ok(first.photo)
+  assert.ok((await addPhoto(pool, memoryStore(), userId, id, JPEG, limits)).photo)
+  /* Borra una: devuelve el LUGAR, no el cupo. Si lo devolviera, subir y borrar no tendría techo. */
+  const gone = await app.inject({ method: 'DELETE', url: `/api/market/listings/${id}/photos/${first.photo.id}`, headers: auth(token) })
+  assert.equal(gone.statusCode, 200)
+  assert.ok((await addPhoto(pool, memoryStore(), userId, id, JPEG, limits)).photo, 'la tercera del día entra')
+  const over = await addPhoto(pool, memoryStore(), userId, id, JPEG, limits)
+  assert.equal(over.status, 429)
+  assert.equal(over.code, 'uploads')
+  assert.equal(stored.size, 2, 'la que pasó el cupo no llegó al almacén')
+  assert.equal(await uploadsToday(pool), 3, 'ni se anotó')
+
+  /* Otra cuenta tiene su propio cupo. */
+  const jefa = await register(JEFA)
+  const [[{ id: jefaId }]] = await pool.query('SELECT id FROM usuario WHERE usuario = ?', [JEFA])
+  const hers = (await create(jefa)).json().id
+  assert.ok((await addPhoto(pool, memoryStore(), jefaId, hers, JPEG, limits)).photo)
+})
+
+test('EL TOPE DEL DÍA: entre todas las cuentas tampoco se pasa, y ayer no cuenta', async () => {
+  const boss = await register(BOSS)
+  const jefa = await register(JEFA)
+  const [[{ id: bossId }]] = await pool.query('SELECT id FROM usuario WHERE usuario = ?', [BOSS])
+  const [[{ id: jefaId }]] = await pool.query('SELECT id FROM usuario WHERE usuario = ?', [JEFA])
+  const mine = (await create(boss)).json().id
+  const hers = (await create(jefa)).json().id
+  const limits = { perAccount: 10, perDay: 3 }
+  assert.ok((await addPhoto(pool, memoryStore(), bossId, mine, JPEG, limits)).photo)
+  assert.ok((await addPhoto(pool, memoryStore(), bossId, mine, JPEG, limits)).photo)
+  assert.ok((await addPhoto(pool, memoryStore(), jefaId, hers, JPEG, limits)).photo)
+  /* A ella le quedaba cupo propio, pero el del día se terminó. */
+  const over = await addPhoto(pool, memoryStore(), jefaId, hers, JPEG, limits)
+  assert.equal(over.status, 429)
+  assert.equal(over.code, 'uploads-day')
+  /* Lo de ayer es de ayer. */
+  await pool.query('UPDATE photo_upload SET day = day - INTERVAL 1 DAY')
+  assert.equal(await uploadsToday(pool), 0)
+  assert.ok((await addPhoto(pool, memoryStore(), jefaId, hers, JPEG, limits)).photo)
+})
+
+test('una foto que igual se iba a rechazar no le gasta el cupo a nadie, y por la ruta se cuenta', async () => {
+  const token = await register(BOSS)
+  const id = (await create(token)).json().id
+  assert.equal((await upload(token, id, NOT_AN_IMAGE)).statusCode, 400)
+  assert.equal(await uploadsToday(pool), 0)
+  assert.equal((await upload(token, id)).statusCode, 200)
+  assert.equal(await uploadsToday(pool), 1)
+  /* Los topes de verdad: holgados para una persona, y el del día muy por debajo del millón
+     de operaciones por mes que entra gratis (3000 × 31 = 93.000). */
+  assert.equal(UPLOADS_PER_ACCOUNT_PER_DAY, 40)
+  assert.equal(UPLOADS_PER_DAY, 3000)
+})
+
+/* LO QUE SE VE AL COMPARTIR: público, sin sesión, y sólo de lo que ya está publicado. */
+test('compartir: de una publicada viajan el título, el precio y la portada, y NADA del vendedor', async () => {
+  const boss = await register(BOSS)
+  await withProfile(boss)
+  const id = await live(boss)
+  const r = await app.inject({ method: 'GET', url: `/api/market/share/${id}` })
+  assert.equal(r.statusCode, 200)
+  const shared = r.json()
+  assert.deepEqual(Object.keys(shared).sort(), ['cover', 'id', 'kind', 'negotiable', 'price', 'title'])
+  assert.equal(shared.title, CARD.title)
+  assert.equal(shared.price, CARD.price)
+  assert.equal(shared.negotiable, true)
+  assert.match(shared.cover, /^https:\/\/fotos\.test\/p\/\d+\/[0-9a-f]{16}\.jpg$/)
+  assert.ok(!/Gabriel|Rivarola|Córdoba|549351|ejemplo\.com/.test(r.body), 'ni el nombre, ni la provincia, ni el WhatsApp, ni la cuenta')
+})
+
+test('compartir: lo que no está a la vista contesta el 404 de siempre', async () => {
+  const boss = await register(BOSS)
+  await withProfile(boss)
+  const missing = (await app.inject({ method: 'GET', url: '/api/no-existe' })).json()
+  const draft = (await create(boss)).json().id
+  const id = await live(boss)
+  const share = (which) => app.inject({ method: 'GET', url: `/api/market/share/${which}` })
+  const gone = async (which, why) => { const r = await share(which); assert.equal(r.statusCode, 404, why); assert.deepEqual(r.json(), missing, why) }
+  await gone(draft, 'un borrador')
+  await gone(999999, 'una que no existe')
+  await gone('abc', 'algo que no es un número')
+  const move = (status) => app.inject({ method: 'POST', url: `/api/market/listings/${id}/status`, payload: { status }, headers: auth(boss) })
+  await move('paused')
+  await gone(id, 'una pausada')
+  await move('approved')
+  assert.equal((await share(id)).statusCode, 200)
+  await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE WHERE id = ?', [id])
+  await gone(id, 'una vencida')
+  /* Y una en revisión, que es la de cualquiera que no sea admin. */
+  const ana = await register(ANA)
+  await withProfile(ana)
+  const hers = (await create(ana)).json().id
+  await upload(ana, hers)
+  await publish(ana, hers)
+  await gone(hers, 'una en revisión')
+  assert.equal(await shareOf(pool, null, hers), null)
+})
+
+/* UNA SOLA, POR SU NÚMERO: a donde llega quien abre un enlace compartido. */
+test('una publicación por su número: la ve quien la vería en las listas, y nadie más', async () => {
+  const boss = await register(BOSS)
+  const ana = await register(ANA)
+  const lucas = await register('lucas@ejemplo.com')
+  await withProfile(ana)
+  const one = (token, id) => app.inject({ method: 'GET', url: `/api/market/listings/${id}`, headers: auth(token) })
+  const missing = (await app.inject({ method: 'GET', url: '/api/no-existe', headers: auth(lucas) })).json()
+
+  /* En revisión: la ve su dueña, y el admin —con la cuenta, que es lo que necesita—. */
+  const id = (await create(ana)).json().id
+  await upload(ana, id)
+  await publish(ana, id)
+  assert.equal((await one(ana, id)).json().listing.mine, true)
+  const forAdmin = (await one(boss, id)).json().listing
+  assert.equal(forAdmin.status, 'pending')
+  assert.equal(forAdmin.seller.account, ANA)
+  const hidden = await one(lucas, id)
+  assert.equal(hidden.statusCode, 404, 'a un tercero, una en revisión no se le muestra')
+  assert.deepEqual(hidden.json(), missing)
+
+  /* Publicada: la ve cualquiera con sesión, sin la cuenta de quien publica. */
+  await app.inject({ method: 'POST', url: `/api/admin/market/listings/${id}/approve`, headers: auth(boss) })
+  const open = (await one(lucas, id)).json().listing
+  assert.equal(open.title, CARD.title)
+  assert.equal(open.mine, false)
+  assert.equal(open.seller.account, undefined)
+  assert.equal(open.photos.length, 1)
+
+  /* Vencida: otra vez sólo su dueña (y el admin). */
+  await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE WHERE id = ?', [id])
+  assert.equal((await one(lucas, id)).statusCode, 404)
+  assert.equal((await one(ana, id)).json().listing.expired, true)
+
+  assert.equal((await one(lucas, 999999)).statusCode, 404)
+  assert.equal((await one(lucas, 'abc')).statusCode, 404)
+  assert.equal((await app.inject({ method: 'GET', url: `/api/market/listings/${id}` })).statusCode, 401, 'sin sesión, nada')
 })

@@ -225,9 +225,11 @@ test('el panel dice a cuántos les tocaba verlo y cuántos ya lo cerraron', asyn
 
 // ------------------------------------------------------------ el mercado, en construcción
 
-test('el mercado se le enciende sólo al admin mientras está en construcción', async () => {
+/* Mientras estuvo en construcción esto era «sólo al admin». Desde el 2026-12-02 el Mercado
+   está abierto, en beta: el botón se le enciende a todos. */
+test('el mercado se le enciende a cualquier cuenta: está abierto, en beta', async () => {
   assert.equal((await me(await register(ADMIN))).market, true)
-  assert.equal((await me(await register(ANA))).market, false)
+  assert.equal((await me(await register(ANA))).market, true)
 })
 
 test('si los avisos fallan, la app entra igual', async () => {

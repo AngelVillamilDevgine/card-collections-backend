@@ -13,7 +13,7 @@ const toLocalTime = (col) => `CONVERT_TZ(${col}, '+00:00', '-03:00')`
 
 import { funnelSummary } from './pulse.js'
 import { toProfile } from './profile.js'
-import { storageUsed, STORAGE_LIMIT_BYTES } from './market.js'
+import { storageUsed, uploadsToday, STORAGE_LIMIT_BYTES, UPLOADS_PER_DAY } from './market.js'
 
 /* Cuánta gente entra en la tabla de «uno por uno». No es por el motor —se midió, y lo
    que cuesta es recorrer `carta`, que hay que recorrer igual— sino por lo que viaja:
@@ -88,7 +88,12 @@ export async function readHealth(pool) {
      corte las subidas, y no cuando un usuario se queja. Cuándo es «mucho» lo decide el
      front, en `health.js`, como con las fechas. Si la cuenta falla, la salud sale sin esto. */
   try {
-    result.fotos = { valor: { bytes: await storageUsed(pool), tope: STORAGE_LIMIT_BYTES }, hace: 0 }
+    /* Y cuántas se subieron HOY, de cuántas: es el otro techo, el de las operaciones. Un día
+       normal son un puñado; si se acerca al tope, alguien está subiendo en loop. */
+    result.fotos = {
+      valor: { bytes: await storageUsed(pool), tope: STORAGE_LIMIT_BYTES, subidas: await uploadsToday(pool), topeSubidas: UPLOADS_PER_DAY },
+      hace: 0,
+    }
   } catch { /* sin el dato de las fotos, lo demás sirve igual */ }
   return result
 }

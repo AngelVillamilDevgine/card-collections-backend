@@ -53,6 +53,46 @@ const FEED_LIMIT = 60
    Si algún día se decide pagar, es cambiar este número (0,015 dólares por GB por mes). */
 export const STORAGE_LIMIT_BYTES = 8 * 1024 ** 3
 
+/* CUÁNTAS FOTOS SE PUEDEN SUBIR POR DÍA (2026-12-02, al abrir el Mercado a todos). Angel: «revisá
+   los rate limits porque no quiero bots gastándome gigas y gigas».
+
+   El techo de arriba cuida el ESPACIO, pero no el otro cupo de la capa gratuita: cada subida es
+   una operación de clase A, y entran un millón por mes (después, 4,50 dólares el millón). Un bot
+   que sube y borra en loop no llena nada —borrar devuelve el lugar— y gasta operaciones sin
+   parar. Las fotos borradas no dejan fila, así que esto se cuenta APARTE, en `photo_upload`,
+   una fila por cuenta y por día que sólo suma.
+
+     · por cuenta, 40: diez publicaciones con sus cuatro fotos. Nadie llega a mano.
+     · entre todas, 3000: aunque el bot tenga mil cuentas, en un mes son 93.000 operaciones,
+       menos de la décima parte de lo que entra gratis. Este es el que lo hace incondicional.
+
+   El precio del segundo es que un ataque puede dejar a todos sin subir fotos por ese día. Es
+   el lado que Angel eligió: que no se pueda subir, antes que pagar. Se cuenta el INTENTO, antes
+   de mandarla al bucket: una subida que R2 rechaza gastó su operación igual. */
+export const UPLOADS_PER_ACCOUNT_PER_DAY = 40
+export const UPLOADS_PER_DAY = 3000
+
+/* Cuántas subidas van hoy, entre todas las cuentas. */
+export async function uploadsToday(pool) {
+  const [[{ n }]] = await pool.query('SELECT COALESCE(SUM(n), 0) n FROM photo_upload WHERE day = CURRENT_DATE()')
+  return Number(n)
+}
+
+/* Anota una subida más de esa cuenta, si todavía le queda cupo a ella y al día. */
+async function takeUploadTurn(pool, userId, { perAccount, perDay }) {
+  const [[{ mine }]] = await pool.query(
+    'SELECT COALESCE(SUM(n), 0) mine FROM photo_upload WHERE day = CURRENT_DATE() AND usuario_id = ?', [userId]
+  )
+  if (Number(mine) >= perAccount)
+    return { error: 'Hoy ya subiste muchas fotos. Mañana podés seguir.', status: 429, code: 'uploads' }
+  if ((await uploadsToday(pool)) >= perDay)
+    return { error: 'Hoy se subieron demasiadas fotos a la app. Probá de nuevo mañana.', status: 429, code: 'uploads-day' }
+  await pool.query(
+    'INSERT INTO photo_upload (day, usuario_id, n) VALUES (CURRENT_DATE(), ?, 1) ON DUPLICATE KEY UPDATE n = n + 1', [userId]
+  )
+  return {}
+}
+
 /* Cuánto pesan TODAS las fotos guardadas: las de cualquier cuenta y en cualquier estado,
    borradores incluidos, que es lo que ocupa lugar. */
 export async function storageUsed(pool) {
@@ -128,8 +168,10 @@ async function ownListing(pool, userId, listingId) {
 
 const NOT_FOUND = { error: 'Esa publicación no existe.', status: 404 }
 
-/* `storageLimit` se inyecta para poder probar el techo sin subir ocho gigas. */
-export async function addPhoto(pool, store, userId, listingId, buffer, { storageLimit = STORAGE_LIMIT_BYTES } = {}) {
+/* Los tres techos se inyectan para poder probarlos sin subir ocho gigas ni tres mil fotos. */
+export async function addPhoto(pool, store, userId, listingId, buffer, {
+  storageLimit = STORAGE_LIMIT_BYTES, perAccount = UPLOADS_PER_ACCOUNT_PER_DAY, perDay = UPLOADS_PER_DAY,
+} = {}) {
   const listing = await ownListing(pool, userId, listingId)
   if (!listing) return NOT_FOUND
   if (listing.status !== 'draft') return { error: 'A una publicación que ya salió no se le cambian las fotos.' }
@@ -143,6 +185,10 @@ export async function addPhoto(pool, store, userId, listingId, buffer, { storage
      pasar las dos y excederse por una foto; para eso está el margen. */
   if ((await storageUsed(pool)) + buffer.length > storageLimit)
     return { error: 'Por ahora no se pueden subir más fotos: se llenó el espacio. Quien administra la app ya está avisado.', status: 507, code: 'storage' }
+  /* Lo último antes de mandarla: el cupo del día. Va al final para que una foto que igual se
+     iba a rechazar —no es una imagen, pesa de más, no hay lugar— no le gaste el cupo a nadie. */
+  const turn = await takeUploadTurn(pool, userId, { perAccount, perDay })
+  if (turn.error) return turn
 
   /* El nombre es AL AZAR y no se reusa: por eso la foto se puede guardar en caché para
      siempre, y nadie adivina la de un borrador recorriendo números. */
@@ -275,7 +321,56 @@ export async function listListings(pool, store, { viewerId, mine = false, collec
   return withPhotos(pool, store, rows, viewerId)
 }
 
+/* UNA SOLA, POR SU NÚMERO (2026-12-02). Hace falta desde que las publicaciones se comparten:
+   quien llega por un enlace cae en `#mercado/p/12`, y esa publicación puede no estar entre las
+   60 más nuevas que trae el feed —o ser propia y estar pausada—. La ve quien podría verla
+   por las listas: cualquiera con sesión si está publicada y vigente, su dueño siempre, y el
+   admin siempre (con la cuenta de quien publica, que es lo que necesita para moderar). */
+export async function findListing(pool, store, listingId, { viewerId, admin = false }) {
+  const id = Number(listingId)
+  if (!Number.isInteger(id) || id < 1) return null
+  const [rows] = await pool.query(
+    `SELECT ${LISTING_COLUMNS} FROM listing l JOIN usuario u ON u.id = l.usuario_id
+      WHERE l.id = ? AND ((l.status = 'approved' AND l.expires > NOW()) OR l.usuario_id = ? OR ?)`,
+    [id, viewerId, admin ? 1 : 0]
+  )
+  const [listing] = await withPhotos(pool, store, rows, viewerId, { showAccount: admin })
+  return listing ?? null
+}
+
+/* LO QUE SE VE AL COMPARTIR UNA PUBLICACIÓN (2026-12-02). Angel: «quiero que cuando yo comparta la
+   url me use la imagen de portada el preview, al menos en WhatsApp». Quien arma esa vista previa
+   es un robot sin sesión, así que esto es PÚBLICO, y por eso devuelve lo justo: el título, el
+   precio y la foto de portada de una publicación que YA está a la vista de cualquiera que entre
+   a la app. Nada del vendedor: ni el nombre, ni la provincia, ni el WhatsApp. Lo que no está
+   publicado —borrador, en revisión, pausada, vendida, vencida— contesta que no existe. */
+export async function shareOf(pool, store, listingId) {
+  const id = Number(listingId)
+  if (!Number.isInteger(id) || id < 1) return null
+  const [rows] = await pool.query(
+    `SELECT id, kind, title, price, negotiable FROM listing WHERE id = ? AND status = 'approved' AND expires > NOW()`, [id]
+  )
+  if (!rows.length) return null
+  const [photos] = await pool.query('SELECT object_key FROM listing_photo WHERE listing_id = ? ORDER BY id LIMIT 1', [id])
+  const listing = rows[0]
+  return {
+    id: listing.id,
+    kind: listing.kind,
+    title: listing.title,
+    price: listing.price,
+    negotiable: Number(listing.negotiable) === 1,
+    cover: photos.length && store ? store.urlOf(photos[0].object_key) : null,
+  }
+}
+
 /* --- Moderar (sólo el admin) --------------------------------------------------------- */
+
+/* Cuántas esperan revisión. Viaja en `/api/yo` del admin para que se entere SIN abrir el
+   Mercado: sin esto, una publicación podía esperar días a que alguien mirara la pestaña. */
+export async function countPending(pool) {
+  const [[{ n }]] = await pool.query(`SELECT COUNT(*) n FROM listing WHERE status = 'pending'`)
+  return Number(n)
+}
 
 export async function listPendingListings(pool, store, viewerId) {
   const [rows] = await pool.query(
