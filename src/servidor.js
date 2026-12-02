@@ -12,6 +12,11 @@ import {
 } from './auth.js'
 import { validateProfile, readProfile, saveProfile } from './profile.js'
 import { validateNotice, noticeFor, markNoticeSeen, publishNotice, repeatNotice, turnOffNotice, listNotices } from './notices.js'
+import {
+  validateListing, createListing, addPhoto, removePhoto, publishListing, setListingStatus, deleteListing,
+  listListings, listPendingListings, moderateListing, PHOTO_MAX_BYTES,
+} from './market.js'
+import { createPhotoStore, readPhotoConfig } from './photos.js'
 import { readCollection, saveCard, saveCards, replaceCollection, validateCard, validateBatch, validateReplacement, isValidCardKey } from './collection.js'
 import { recordUserVisit, buildAdminSummary, parseCollections, readHealth, todayInArgentina } from './stats.js'
 import { recordPulse, recordVisit } from './pulse.js'
@@ -37,12 +42,24 @@ const ALLOWED_ORIGINS = (process.env.DBZ_ORIGENES ?? 'http://localhost:5173')
   .split(',').map((o) => o.trim()).filter(Boolean)
 
 const isAdmin = (username) => ADMINS.includes(String(username).toLowerCase())
+/* Quién puede usar el Mercado mientras está en construcción: los admins. Es UNA función
+   porque de acá salen las dos cosas que tienen que coincidir: el `market` de /api/yo, que
+   le enciende el botón, y la puerta de cada ruta de /api/market/. */
+const canUseMarket = (username) => isAdmin(username)
 
-export function createApp(pool, healthPool = pool) {
+/* `photoStore` es dónde se guardan las fotos del Mercado (photos.js). Sale del entorno, y
+   los tests le pasan uno de mentira. Si no hay —falta el secret o el dominio—, la API anda
+   igual y subir una foto contesta que todavía no se puede. */
+export function createApp(pool, healthPool = pool, { photoStore = createPhotoStore(readPhotoConfig()) } = {}) {
   const app = Fastify({
     bodyLimit: 2 * 1024 * 1024,
     logger: { level: process.env.DBZ_LOG ?? 'info' },
   })
+
+  /* Las fotos llegan como el archivo pelado, no como JSON: una por pedido, con su tipo.
+     El techo de tamaño es propio y más chico que el del resto de la API. */
+  app.addContentTypeParser(['image/jpeg', 'image/webp', 'image/png'], { parseAs: 'buffer', bodyLimit: PHOTO_MAX_BYTES },
+    (request, body, done) => done(null, body))
 
   /* `maxAge` NO ES UN DETALLE ACÁ. El PUT de cada carta manda `Content-Type` y
      `Authorization`, así que no es un pedido simple: el navegador pregunta primero con un
@@ -379,7 +396,7 @@ export function createApp(pool, healthPool = pool) {
       /* EL MERCADO ESTÁ EN CONSTRUCCIÓN (2026-12-02): el botón lo ven todos, pero sólo se
          le enciende a quien tenga esto en true, que por ahora son los admins. Lo decide el
          servidor y no el front, porque el día que se abra para todos es un cambio acá. */
-      market: admin,
+      market: canUseMarket(request.user.usuario),
       /* Si la consulta falla, la app tiene que andar igual: un aviso que no se puede leer
          no puede ser motivo de que no entres a tus cartas. */
       ...(admin ? { salud: await readHealth(pool).catch(() => null) } : {}),
@@ -438,6 +455,83 @@ export function createApp(pool, healthPool = pool) {
     await saveProfile(pool, request.user.id, data)
     return readProfile(pool, request.user.id)
   })
+
+  /* --- El Mercado ------------------------------------------------------------------ */
+  /* EN CONSTRUCCIÓN (2026-12-02): entra sólo quien `canUseMarket` deja pasar, que hoy son
+     los admins. A cualquier otro, el MISMO 404 que una dirección que no existe: el botón ya
+     le dice «Pronto», y la API no tiene por qué confirmarle qué hay detrás. El día que se
+     abra, cambia esa función y nada más. Las reglas viven en market.js. */
+  const sendResult = (reply, result, body) =>
+    result.error
+      ? reply.code(result.status ?? 400).send({ error: result.error, ...(result.code ? { code: result.code } : {}) })
+      : body
+
+  app.get('/api/market/listings', { preHandler: requireSession }, async (request, reply) => {
+    if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
+    const { collection, kind, mine } = request.query ?? {}
+    return { listings: await listListings(pool, photoStore, { viewerId: request.user.id, mine: mine === '1', collection, kind }) }
+  })
+
+  app.post('/api/market/listings', { preHandler: requireSession }, async (request, reply) => {
+    if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
+    const { data, error } = validateListing(request.body)
+    if (error) return reply.code(400).send({ error })
+    const result = await createListing(pool, request.user.id, data)
+    return sendResult(reply, result, { id: result.id })
+  })
+
+  /* Una foto por pedido, como el archivo pelado. Lo que no llegó como imagen —o sea, lo
+     que no pasó por el lector de imágenes de arriba— no es un Buffer y se rechaza acá. */
+  app.post('/api/market/listings/:id/photos', { preHandler: requireSession }, async (request, reply) => {
+    if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
+    if (!Buffer.isBuffer(request.body)) return reply.code(400).send({ error: 'Mandá la foto como imagen.' })
+    const result = await addPhoto(pool, photoStore, request.user.id, request.params.id, request.body)
+    return sendResult(reply, result, { photo: result.photo })
+  })
+
+  app.delete('/api/market/listings/:id/photos/:photoId', { preHandler: requireSession }, async (request, reply) => {
+    if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
+    const result = await removePhoto(pool, photoStore, request.user.id, request.params.id, request.params.photoId)
+    return sendResult(reply, result, { ok: true })
+  })
+
+  /* Publicar: sale a revisión, o derecho al feed si quien publica es admin. */
+  app.post('/api/market/listings/:id/publish', { preHandler: requireSession }, async (request, reply) => {
+    if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
+    const result = await publishListing(pool, request.user.id, request.params.id, { autoApprove: isAdmin(request.user.usuario) })
+    return sendResult(reply, result, { status: result.status })
+  })
+
+  app.post('/api/market/listings/:id/status', { preHandler: requireSession }, async (request, reply) => {
+    if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
+    const result = await setListingStatus(pool, request.user.id, request.params.id, request.body?.status)
+    return sendResult(reply, result, { status: result.status })
+  })
+
+  app.delete('/api/market/listings/:id', { preHandler: requireSession }, async (request, reply) => {
+    if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
+    const admin = isAdmin(request.user.usuario)
+    const result = await deleteListing(pool, photoStore, request.params.id, { userId: request.user.id, admin })
+    if (!result.error && admin) request.log.info({ by: request.user.usuario, listing: request.params.id }, 'publicación borrada')
+    return sendResult(reply, result, { ok: true })
+  })
+
+  /* LA REVISIÓN A MANO, que es de Angel: «yo tengo que aprobar a mano las publicaciones por
+     ahora». Sólo el admin ve lo que espera y decide. */
+  app.get('/api/admin/market/pending', { preHandler: requireSession }, async (request, reply) => {
+    if (!isAdmin(request.user.usuario)) return reply.callNotFound()
+    return { listings: await listPendingListings(pool, photoStore, request.user.id) }
+  })
+
+  for (const [action, approve] of [['approve', true], ['reject', false]]) {
+    app.post(`/api/admin/market/listings/:id/${action}`, { preHandler: requireSession }, async (request, reply) => {
+      if (!isAdmin(request.user.usuario)) return reply.callNotFound()
+      if (!(await moderateListing(pool, request.params.id, approve)))
+        return reply.code(404).send({ error: 'Esa publicación no está esperando revisión.' })
+      request.log.info({ by: request.user.usuario, listing: request.params.id, action }, 'publicación moderada')
+      return { listings: await listPendingListings(pool, photoStore, request.user.id) }
+    })
+  }
 
   /* --- Sólo para el admin: las estadísticas y la clave provisoria ------------------ */
   /* LA CLAVE PROVISORIA, DESDE EL PANEL. Lo mismo que `bin/reset-password.js` pero con un

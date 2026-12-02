@@ -52,6 +52,16 @@ services:
       DBZ_ADMINS: "${DBZ_ADMINS:?falta DBZ_ADMINS, y sin eso nadie ve el panel de numeros}"
       DBZ_VERSION: "${DBZ_IMAGEN:?falta DBZ_IMAGEN, la imagen a desplegar, o sea el nombre con el commit}"
       PORT: "8787"
+      # LAS FOTOS DEL MERCADO (2026-12-02) van a un bucket de R2. Las credenciales entran
+      # por el secret; el dominio por el que se LEEN es público y va acá. Si falta
+      # cualquiera de los dos, la API anda igual y subir una foto contesta que no se puede.
+      # En el server ya armado esto se aplicó a mano, porque el despliegue no re-aplica el stack:
+      #   docker secret create dbz_r2_fotos /etc/dbz-r2-fotos.env
+      #   docker service update --secret-add dbz_r2_fotos \
+      #     --env-add DBZ_FOTOS_FILE=/run/secrets/dbz_r2_fotos \
+      #     --env-add DBZ_FOTOS_URL=https://fotos.cromeros.com.ar dbz-api_api
+      DBZ_FOTOS_FILE: /run/secrets/dbz_r2_fotos
+      DBZ_FOTOS_URL: "${DBZ_FOTOS_URL:-https://fotos.cromeros.com.ar}"
 
     # Un techo a los logs. El driver json-file, sin opciones, crece SIN LÍMITE, y lo
     # hace sobre el mismo disco que usa el MySQL. Tres archivos de 10 MB: 30 MB como
@@ -68,7 +78,7 @@ services:
         max-size: "10m"
         max-file: "3"
 
-    secrets: [dbz_mysql_url]
+    secrets: [dbz_mysql_url, dbz_r2_fotos]
 
     # El MySQL no es un servicio del swarm: es un contenedor suelto (mysql-db) con el
     # 3306 publicado SÓLO en 127.0.0.1 y en 172.17.0.1, nunca en la IP pública. Desde
@@ -130,4 +140,8 @@ networks:
 
 secrets:
   dbz_mysql_url:
+    external: true
+  # Las credenciales del bucket de las fotos, con la forma de /etc/dbz-r2-fotos.env.
+  # Lo crea armar-server.sh; si ese archivo no está, lo crea vacío y avisa.
+  dbz_r2_fotos:
     external: true

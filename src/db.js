@@ -152,6 +152,46 @@ const TABLE_DEFINITIONS = [
      CONSTRAINT carta_de_usuario FOREIGN KEY (usuario_id)
        REFERENCES usuario(id) ON DELETE CASCADE
    ) ${TABLE_OPTIONS}`,
+
+  /* EL MERCADO (market.js): las publicaciones y sus fotos. Van al final porque apuntan a
+     `usuario`. Las fotos en sí viven en un bucket de R2; acá queda sólo cómo se llaman. */
+  `CREATE TABLE IF NOT EXISTS listing (
+     id             INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+     usuario_id     INT UNSIGNED NOT NULL,
+     -- card | lot | sealed
+     kind           VARCHAR(10)  NOT NULL,
+     title          VARCHAR(80)  NOT NULL,
+     description    VARCHAR(1000) NOT NULL DEFAULT '',
+     -- En pesos, sin centavos.
+     price          INT UNSIGNED NOT NULL,
+     negotiable     TINYINT UNSIGNED NOT NULL DEFAULT 0,
+     -- El id de la colección del front (cromeros, leyenda, serie-dorada) o NULL.
+     collection     VARCHAR(24)  NULL,
+     -- Sólo si es una carta: la misma clave que usa la tabla carta, y su estado.
+     card_key       VARCHAR(40)  NULL,
+     card_condition VARCHAR(12)  NULL,
+     -- draft | pending | approved | rejected | paused | sold
+     status         VARCHAR(10)  NOT NULL DEFAULT 'draft',
+     created        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+     published      DATETIME     NULL,
+     expires        DATETIME     NULL,
+     KEY listing_feed (status, published),
+     KEY listing_owner (usuario_id),
+     CONSTRAINT listing_de_usuario FOREIGN KEY (usuario_id)
+       REFERENCES usuario(id) ON DELETE CASCADE
+   ) ${TABLE_OPTIONS}`,
+
+  `CREATE TABLE IF NOT EXISTS listing_photo (
+     id         INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+     listing_id INT UNSIGNED NOT NULL,
+     -- El nombre del objeto en el bucket, al azar: p/<publicación>/<16 hex>.<ext>
+     object_key VARCHAR(80)  NOT NULL,
+     bytes      INT UNSIGNED NOT NULL,
+     created    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+     KEY photo_de_listing (listing_id),
+     CONSTRAINT photo_de_listing FOREIGN KEY (listing_id)
+       REFERENCES listing(id) ON DELETE CASCADE
+   ) ${TABLE_OPTIONS}`,
 ]
 
 /* La URL lleva la contraseña del MySQL, así que en producción no viaja como variable

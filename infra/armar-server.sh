@@ -24,10 +24,13 @@
 # Lo que NO hace, porque no es de la máquina: el registro `api` en Cloudflare (un A a la IP
 # del server, con la nube naranja; la zona en modo Full).
 #
-# Y UNA COSA QUE HAY QUE PONER A MANO: /etc/dbz-r2.env (0600), con las credenciales del
-# bucket de R2 donde va la copia diaria de afuera —R2_ENDPOINT, R2_BUCKET, R2_KEY y
-# R2_SECRET—. Sin ese archivo el respaldo anda igual, pero no sube nada y el panel lo marca
-# en rojo. El token se genera en el panel de Cloudflare (R2 > API tokens).
+# Y DOS ARCHIVOS QUE HAY QUE PONER A MANO ANTES, los dos 0600 y con la misma forma
+# (R2_ENDPOINT, R2_BUCKET, R2_KEY y R2_SECRET, uno por renglón). Son credenciales de
+# Cloudflare: se generan en su panel (R2 > API tokens), un token por bucket.
+#   /etc/dbz-r2.env        el bucket de las copias. Sin él el respaldo anda igual, pero no
+#                          sube nada y el panel lo marca en rojo.
+#   /etc/dbz-r2-fotos.env  el bucket PÚBLICO de las fotos del Mercado. Sin él la API anda
+#                          igual, pero no se pueden subir fotos.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
@@ -189,6 +192,19 @@ if [ ! -s /etc/dbz-dockerfile.sha256 ]; then
   echo "$HUELLA" > /etc/dbz-dockerfile.sha256
 elif [ "$(tr -d ' \n\r' < /etc/dbz-dockerfile.sha256)" != "$HUELLA" ]; then
   echo "  OJO: el Dockerfile de este clon NO es el aprobado en /etc/dbz-dockerfile.sha256. No lo cambio." >&2
+fi
+
+decir 'el secret de las fotos del Mercado'
+# El stack lo declara, así que TIENE que existir o el deploy se planta. Sale de
+# /etc/dbz-r2-fotos.env, que se pone a mano (como el de las copias: son credenciales de
+# Cloudflare). Sin ese archivo se crea vacío: la API arranca igual y no deja subir fotos.
+if ! docker secret inspect dbz_r2_fotos >/dev/null 2>&1; then
+  if [ -s /etc/dbz-r2-fotos.env ]; then
+    docker secret create dbz_r2_fotos /etc/dbz-r2-fotos.env >/dev/null
+  else
+    printf '# sin credenciales\n' | docker secret create dbz_r2_fotos - >/dev/null
+    echo '  OJO: falta /etc/dbz-r2-fotos.env; el Mercado no va a poder subir fotos' >&2
+  fi
 fi
 
 decir 'la API'
