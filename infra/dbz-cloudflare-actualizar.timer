@@ -1,0 +1,16 @@
+[Unit]
+Description=Refrescar una vez por semana los rangos de Cloudflare que pueden entrar al 443
+
+[Timer]
+# Cloudflare cambia estos rangos muy de vez en cuando, pero cuando agrega uno, una lista
+# vieja le cierra la puerta a una parte del trafico de verdad, y eso se ve como fallas
+# sueltas que nadie relaciona con esto. Una vez por semana alcanza.
+#
+# Si la bajada falla o trae algo raro, el script NO la aplica y queda la lista anterior.
+OnCalendar=Sun *-*-* 04:00
+Persistent=true
+RandomizedDelaySec=30min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

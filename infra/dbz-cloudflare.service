@@ -1,0 +1,16 @@
+[Unit]
+Description=Dejar el 443 abierto solo a Cloudflare (carga la ultima lista buena)
+# Antes que Docker: asi no hay un rato con Traefik atendiendo y la regla sin poner.
+Before=docker.service
+After=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# «cargar» no baja nada: usa /etc/dbz-cloudflare.nft tal cual quedo. Al arrancar la red
+# puede no estar, y esto no puede depender de internet para dejar el server protegido.
+ExecStart=/usr/local/bin/dbz-cloudflare.sh cargar
+
+[Install]
+WantedBy=multi-user.target

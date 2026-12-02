@@ -1,0 +1,9 @@
+[Unit]
+Description=Bajar la lista de rangos de Cloudflare y aplicarla al 443
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/dbz-cloudflare.sh actualizar
+TimeoutStartSec=2min

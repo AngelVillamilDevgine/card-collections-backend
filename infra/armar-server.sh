@@ -3,7 +3,7 @@
 #
 # Así se armó `cromeros-prod` el 2026-12-02. Existe para que rearmarlo —si el server se
 # pierde— sea correr un archivo y restaurar una copia, y no reconstruir de memoria qué se
-# instaló. Se corre como root, desde un clon de este repo, parado en el commit a desplegar:
+# instaló. Lo último que hace es dejar el 443 abierto sólo a Cloudflare. Se corre como root, desde un clon de este repo, parado en el commit a desplegar:
 #
 #   git clone https://github.com/AngelVillamilDevgine/card-collections-backend
 #   cd card-collections-backend
@@ -173,7 +173,7 @@ case "$POR_TCP" in *@172.*) ;; *) echo '  ESO NO ES 172.%: la API no va a poder 
 # --- 3. Lo de este repo ----------------------------------------------------------------
 
 decir 'scripts y timers'
-install -m 755 "$REPO/infra/dbz-despliegue.sh" /usr/local/bin/
+install -m 755 "$REPO/infra/dbz-despliegue.sh" "$REPO/infra/dbz-cloudflare.sh" /usr/local/bin/
 install -m 750 "$REPO/infra/dbz-respaldo.sh" "$REPO/infra/dbz-probar-restauracion.sh" /usr/local/bin/
 install -m 644 "$REPO"/infra/dbz-*.service "$REPO"/infra/dbz-*.timer /etc/systemd/system/
 mkdir -p /var/lib/dbz-despliegue /var/backups/dbz
@@ -208,6 +208,13 @@ if ! docker service inspect dbz-api_api >/dev/null 2>&1; then
 fi
 # Los timers recién ahora: el de despliegue lee la imagen del servicio, que tiene que existir.
 systemctl enable --now dbz-despliegue.timer dbz-respaldo.timer dbz-restauracion.timer >/dev/null 2>&1
+
+decir 'el 443 sólo para Cloudflare'
+# Va al final a propósito: si la lista de Cloudflare no baja, el server queda andando con
+# el 443 abierto a cualquiera, que es mejor que quedarse sin server. Ver dbz-cloudflare.sh.
+/usr/local/bin/dbz-cloudflare.sh actualizar || echo '  OJO: no se pudo aplicar la regla; el 443 queda abierto a cualquiera' >&2
+systemctl enable dbz-cloudflare.service >/dev/null 2>&1
+systemctl enable --now dbz-cloudflare-actualizar.timer >/dev/null 2>&1
 
 decir 'cómo quedó'
 docker service ls --format '  {{.Name}} {{.Replicas}} {{.Image}}'

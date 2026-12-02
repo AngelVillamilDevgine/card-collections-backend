@@ -83,9 +83,9 @@ dicen.
 | Traefik v2.11 | `infra/edge.stack.yml`. Publica **sólo el 443** |
 | La API | `infra/dbz-api.stack.yml`, servicio `dbz-api_api`. No publica ningún puerto |
 | MySQL 9.7 | contenedor suelto `mysql-db`, publicado sólo en `127.0.0.1` y `172.17.0.1` |
-| Timers | `dbz-despliegue` (cada 5 min), `dbz-respaldo` (diario), `dbz-restauracion` (semanal) |
+| Timers | `dbz-despliegue` (cada 5 min), `dbz-respaldo` (diario), `dbz-restauracion` (semanal), `dbz-cloudflare-actualizar` (semanal) |
 
-Desde afuera contestan el 443 y el SSH, y nada más.
+Desde afuera contestan el SSH y el 443, y el 443 sólo a Cloudflare.
 
 ## Cómo llega un pedido
 
@@ -111,8 +111,14 @@ porque la zona está en modo **Full** — cifra, pero no valida el origen. Para 
 es nuestro, así que se puede, y está pendiente.
 
 El freno a la fuerza bruta confía en la cabecera `CF-Connecting-IP`, que Cloudflare no
-deja falsificar. Lo que eso no cierra es pegarle directo al origen por el 443 e
-inventársela: falta que al 443 sólo lleguen los rangos de Cloudflare.
+deja falsificar. Para que tampoco se pueda falsificar pegándole directo a la IP del server,
+**al 443 sólo entran los rangos de Cloudflare** (`infra/dbz-cloudflare.sh`, desde el
+2026-12-02): es una tabla propia de nftables que tira lo demás antes de que llegue a
+Traefik. La lista se refresca sola una vez por semana y se controla antes de aplicarla.
+La marcha atrás es `dbz-cloudflare.sh quitar`.
+
+Consecuencia para probar: `curl --resolve api.cromeros.com.ar:443:<IP del server>` desde
+afuera ya no contesta. Se prueba por Cloudflare, o desde el propio server contra `127.0.0.1`.
 
 ## Despliegue
 
