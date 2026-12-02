@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { createDbPool, prepareSchema } from '../src/db.js'
 import {
   validateListing, createListing, publishListing, moderateListing, listListings, listPendingListings,
+  addPhoto, storageUsed, STORAGE_LIMIT_BYTES,
   MAX_PHOTOS, MAX_OPEN_LISTINGS, TITLE_MAX, PRICE_MAX,
 } from '../src/market.js'
 import { sniffImage, createPhotoStore } from '../src/photos.js'
@@ -383,4 +384,64 @@ test('el almacén firma cada pedido, y un rechazo de R2 es un error (salvo borra
   status = 404
   await store.remove('p/7/b.jpg') // borrar lo que ya no está no es un error
   assert.equal(createPhotoStore(null), null, 'sin configuración no hay almacén')
+})
+
+/* EL TECHO DEL BUCKET (2026-12-02): las fotos no pueden pasar de lo que entra gratis. Se cuenta
+   lo que hay GUARDADO, de todas las cuentas, y se mira antes de subir. El techo de verdad son
+   8 GB; acá se inyecta uno chico para no tener que subirlos. */
+const memoryStore = () => ({
+  put: async (key, buffer, type) => { stored.set(key, { buffer, type }) },
+  remove: async (key) => { stored.delete(key) },
+  urlOf: (key) => `https://fotos.test/${key}`,
+})
+
+test('EL TECHO: con el espacio lleno la subida se rechaza, y la foto no llega al almacén', async () => {
+  const token = await register(BOSS)
+  const id = (await create(token)).json().id
+  assert.equal((await upload(token, id)).statusCode, 200)
+  const [[{ id: userId }]] = await pool.query('SELECT id FROM usuario WHERE usuario = ?', [BOSS])
+  assert.equal(await storageUsed(pool), JPEG.length)
+
+  /* Por un byte no entra. */
+  const full = await addPhoto(pool, memoryStore(), userId, id, JPEG, { storageLimit: JPEG.length * 2 - 1 })
+  assert.equal(full.status, 507)
+  assert.equal(full.code, 'storage')
+  assert.match(full.error, /no se pueden subir más fotos/)
+  assert.equal(stored.size, 1, 'la foto rechazada no puede haber llegado al almacén')
+  assert.equal(await storageUsed(pool), JPEG.length, 'ni quedar anotada')
+
+  /* Justo en el techo, sí: el techo es lo que ENTRA, no lo primero que queda afuera. */
+  const fits = await addPhoto(pool, memoryStore(), userId, id, JPEG, { storageLimit: JPEG.length * 2 })
+  assert.ok(fits.photo, JSON.stringify(fits))
+  assert.equal(await storageUsed(pool), JPEG.length * 2)
+})
+
+test('el techo cuenta las fotos de TODAS las cuentas, y borrar una publicación devuelve su lugar', async () => {
+  const boss = await register(BOSS)
+  const jefa = await register(JEFA)
+  const hers = (await create(jefa)).json().id
+  assert.equal((await upload(jefa, hers)).statusCode, 200)
+  assert.equal((await upload(jefa, hers)).statusCode, 200)
+  const mine = (await create(boss)).json().id
+  const [[{ id: bossId }]] = await pool.query('SELECT id FROM usuario WHERE usuario = ?', [BOSS])
+  /* Él no subió nada todavía, pero el lugar ya lo ocupó otra cuenta. */
+  const limit = JPEG.length * 2 + 10
+  assert.equal((await addPhoto(pool, memoryStore(), bossId, mine, JPEG, { storageLimit: limit })).code, 'storage')
+  /* Ella borra la suya: se van las filas con sus bytes, y ahora entra. */
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/market/listings/${hers}`, headers: auth(jefa) })).statusCode, 200)
+  assert.equal(await storageUsed(pool), 0)
+  assert.ok((await addPhoto(pool, memoryStore(), bossId, mine, JPEG, { storageLimit: limit })).photo)
+})
+
+test('cuánto llevan ocupado las fotos viaja en la salud, sólo para el admin', async () => {
+  const token = await register(BOSS)
+  const id = (await create(token)).json().id
+  await upload(token, id)
+  await upload(token, id)
+  const me = (await app.inject({ url: '/api/yo', headers: auth(token) })).json()
+  assert.deepEqual(me.salud.fotos.valor, { bytes: JPEG.length * 2, tope: STORAGE_LIMIT_BYTES })
+  /* Ocho gigas: por debajo de los diez que entran gratis, con margen. */
+  assert.equal(STORAGE_LIMIT_BYTES, 8 * 1024 ** 3)
+  const ana = await register(ANA)
+  assert.equal((await app.inject({ url: '/api/yo', headers: auth(ana) })).json().salud, undefined)
 })

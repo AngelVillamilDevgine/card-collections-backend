@@ -61,6 +61,12 @@ ahí se publica; las reglas están en `src/market.js`. Las fotos van a un bucket
 `dbz_r2_fotos`— y `DBZ_FOTOS_URL` es el dominio público por el que se leen. Sin esas dos
 variables todo lo demás anda igual, y subir una foto contesta 503.
 
+**Las fotos tienen un techo.** Cuando lo guardado llega a 8 GB (`STORAGE_LIMIT_BYTES`, en
+`src/market.js`) subir una foto contesta 507: es para no pasarse de los 10 GB que entran gratis
+en el bucket. No se le pregunta al bucket cuánto tiene —el protocolo no tiene esa consulta, y
+listarlo cuesta operaciones—: se suman los bytes que la base anotó de cada foto. Cuánto va
+viaja en la salud del admin (`salud.fotos`), y el panel avisa al 80%.
+
 ## Cómo se guarda
 
 MySQL 9.7, en la misma máquina que la API. La tabla `carta` tiene `(usuario_id, clave)`

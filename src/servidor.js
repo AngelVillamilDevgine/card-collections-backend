@@ -486,6 +486,8 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
     if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
     if (!Buffer.isBuffer(request.body)) return reply.code(400).send({ error: 'Mandá la foto como imagen.' })
     const result = await addPhoto(pool, photoStore, request.user.id, request.params.id, request.body)
+    /* El techo del bucket cortó una subida: que quede en el log, además del aviso del panel. */
+    if (result.code === 'storage') request.log.warn({ by: request.user.usuario }, 'las fotos llegaron al techo: subida rechazada')
     return sendResult(reply, result, { photo: result.photo })
   })
 

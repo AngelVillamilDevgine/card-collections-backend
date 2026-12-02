@@ -13,6 +13,7 @@ const toLocalTime = (col) => `CONVERT_TZ(${col}, '+00:00', '-03:00')`
 
 import { funnelSummary } from './pulse.js'
 import { toProfile } from './profile.js'
+import { storageUsed, STORAGE_LIMIT_BYTES } from './market.js'
 
 /* Cuánta gente entra en la tabla de «uno por uno». No es por el motor —se midió, y lo
    que cuesta es recorrer `carta`, que hay que recorrer igual— sino por lo que viaja:
@@ -81,6 +82,14 @@ export async function readHealth(pool) {
     // `hace` en minutos: que el panel no tenga que hacer cuentas con husos.
     result[f.clave] = { valor: value, actualizado: f.actualizado, hace: Number(f.hace) }
   }
+  /* CUÁNTO LLEVAN OCUPADO LAS FOTOS DEL MERCADO, de cuánto. No sale de la tabla `salud` —nadie
+     lo anota: se calcula en el momento— pero viaja por el mismo canal, porque es el que llega
+     al panel Y al punto del botón «Panel»: el aviso tiene que salir ANTES de que el techo
+     corte las subidas, y no cuando un usuario se queja. Cuándo es «mucho» lo decide el
+     front, en `health.js`, como con las fechas. Si la cuenta falla, la salud sale sin esto. */
+  try {
+    result.fotos = { valor: { bytes: await storageUsed(pool), tope: STORAGE_LIMIT_BYTES }, hace: 0 }
+  } catch { /* sin el dato de las fotos, lo demás sirve igual */ }
   return result
 }
 

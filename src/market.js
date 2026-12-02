@@ -37,6 +37,28 @@ export const LISTING_DAYS = 30
    pausadas). Sin techo, una sola cuenta llena el feed y el bucket. */
 export const MAX_OPEN_LISTINGS = 20
 const FEED_LIMIT = 60
+
+/* EL TECHO DEL BUCKET (2026-12-02). Lo pidió Angel: «que cuando la capa gratuita del bucket se
+   vaya a colmar vos cortes las subidas». La capa gratuita de R2 son 10 GB por mes; con esto
+   las fotos no pasan de 8, y los 2 de margen son para el otro bucket (las copias de la base),
+   para algún archivo suelto que un borrado fallido haya dejado sin contar, y porque Cloudflare
+   redondea para arriba al gigabyte siguiente.
+
+   NO SE LE PREGUNTA AL BUCKET, que era la idea original («preguntarle antes de cada carga
+   cuánto tiene»): el protocolo de S3 no tiene «cuánto pesa este bucket», así que habría que
+   LISTAR todos los objetos de a mil y sumarlos — lento, y cada página es una operación de las
+   que también tienen cupo. La base ya lo sabe: cada foto se anotó con sus bytes al subirla, y
+   la fila se borra con ella. Es una suma, sin salir del server.
+
+   Si algún día se decide pagar, es cambiar este número (0,015 dólares por GB por mes). */
+export const STORAGE_LIMIT_BYTES = 8 * 1024 ** 3
+
+/* Cuánto pesan TODAS las fotos guardadas: las de cualquier cuenta y en cualquier estado,
+   borradores incluidos, que es lo que ocupa lugar. */
+export async function storageUsed(pool) {
+  const [[{ used }]] = await pool.query('SELECT COALESCE(SUM(bytes), 0) used FROM listing_photo')
+  return Number(used)
+}
 /* Los mismos tres estados de una carta en la colección (collection.js): son valores que ya
    existen en la base y en el catálogo, no un vocabulario nuevo. */
 const CONDITIONS = new Set(['bien', 'perfecta', 'reemplazar'])
@@ -106,7 +128,8 @@ async function ownListing(pool, userId, listingId) {
 
 const NOT_FOUND = { error: 'Esa publicación no existe.', status: 404 }
 
-export async function addPhoto(pool, store, userId, listingId, buffer) {
+/* `storageLimit` se inyecta para poder probar el techo sin subir ocho gigas. */
+export async function addPhoto(pool, store, userId, listingId, buffer, { storageLimit = STORAGE_LIMIT_BYTES } = {}) {
   const listing = await ownListing(pool, userId, listingId)
   if (!listing) return NOT_FOUND
   if (listing.status !== 'draft') return { error: 'A una publicación que ya salió no se le cambian las fotos.' }
@@ -116,6 +139,10 @@ export async function addPhoto(pool, store, userId, listingId, buffer) {
   if (buffer.length > PHOTO_MAX_BYTES) return { error: 'Esa foto pesa demasiado.', status: 413 }
   const [[{ n }]] = await pool.query('SELECT COUNT(*) n FROM listing_photo WHERE listing_id = ?', [listing.id])
   if (Number(n) >= MAX_PHOTOS) return { error: `Una publicación lleva hasta ${MAX_PHOTOS} fotos.` }
+  /* Se mira ANTES de subir: lo que no entra no llega al bucket. Dos subidas a la vez pueden
+     pasar las dos y excederse por una foto; para eso está el margen. */
+  if ((await storageUsed(pool)) + buffer.length > storageLimit)
+    return { error: 'Por ahora no se pueden subir más fotos: se llenó el espacio. Quien administra la app ya está avisado.', status: 507, code: 'storage' }
 
   /* El nombre es AL AZAR y no se reusa: por eso la foto se puede guardar en caché para
      siempre, y nadie adivina la de un borrador recorriendo números. */
