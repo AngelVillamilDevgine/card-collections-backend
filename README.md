@@ -215,6 +215,7 @@ Una copia por día de `dbz_cromeros`.
 | Dónde | `/var/backups/dbz/dbz_cromeros-<fecha>.sql.gz`, sólo root (700 la carpeta, 600 los archivos) |
 | Cuánto | unos 325 KB por copia (2026-12). Se guardan 30 días: 10 MB en total |
 | Con qué credenciales | el usuario `dbz`, desde `/etc/dbz-respaldo.cnf` (sólo root). **No** las de root del MySQL |
+| Afuera | la copia del día se sube además a un bucket de R2 (Cloudflare), si existe `/etc/dbz-r2.env` |
 | Log | `journalctl -u dbz-respaldo` |
 
 El volcado se escribe como `.parcial` y recién se le pone el nombre bueno si pasa un
@@ -237,16 +238,27 @@ tablas, y que ninguna quedó vacía si la de verdad no lo está — que es como 
 volcado cortado a la mitad. No exige que la copia sea igual a la base: es de la madrugada
 y desde entonces la app se usó, así que la deriva de filas se muestra como información.
 
-**Cómo avisan.** El respaldo, la prueba de restauración y el despliegue anotan su última
-corrida buena en la tabla `salud`, y el panel de números la muestra. Si algo deja de
+**Cómo avisan.** El respaldo, la copia de afuera, la prueba de restauración y el despliegue
+anotan su última corrida buena en la tabla `salud`, y el panel de números la muestra. Si algo deja de
 correr, la fecha se pone vieja sola: ése es el aviso.
 
 Los pasos para restaurar de verdad están al final de `infra/dbz-respaldo.sh`.
 
-**Lo que esto NO cubre:** las copias viven en el mismo disco que la base. Protegen de un
-`DELETE` mal hecho, de un bug o de un borrado accidental — que son los casos más
-probables — pero no de perder el server. El destino externo está pendiente y se puede
-agregar sin rehacer nada.
+**La copia de afuera.** Las copias de `/var/backups/dbz` viven en el mismo disco que la
+base: protegen de un `DELETE` mal hecho o de un bug, pero no de perder el server. Por eso,
+desde el 2026-12-02, el respaldo sube además la copia del día a un bucket de R2:
+
+- Las credenciales van en `/etc/dbz-r2.env` (0600), con `R2_ENDPOINT`, `R2_BUCKET`,
+  `R2_KEY` y `R2_SECRET`: un token de Cloudflare con permiso sobre ese bucket y nada más.
+  **`armar-server.sh` no crea ese archivo**; sin él, el respaldo no sube nada y no falla.
+- Sube con `curl --aws-sigv4`, sin instalar nada: R2 habla el protocolo de S3.
+- **Comprueba lo que quedó arriba**: le pide al bucket el ETag del objeto, que es el MD5
+  del contenido, y lo compara con el del archivo local. Sólo si coincide lo anota en
+  `salud` como `respaldo_afuera`. Si la subida falla, esa fecha envejece y el panel se
+  pone rojo; el script además sale con error.
+- No borra nada del bucket: son unos 120 MB por año.
+
+Si el server se pierde, las copias se bajan desde el panel de Cloudflare (R2, el bucket).
 
 Del lado del usuario está "Bajar una copia", que se lleva su colección en un `.json`.
 

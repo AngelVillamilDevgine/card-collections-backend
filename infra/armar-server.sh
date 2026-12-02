@@ -23,6 +23,11 @@
 #
 # Lo que NO hace, porque no es de la máquina: el registro `api` en Cloudflare (un A a la IP
 # del server, con la nube naranja; la zona en modo Full).
+#
+# Y UNA COSA QUE HAY QUE PONER A MANO: /etc/dbz-r2.env (0600), con las credenciales del
+# bucket de R2 donde va la copia diaria de afuera —R2_ENDPOINT, R2_BUCKET, R2_KEY y
+# R2_SECRET—. Sin ese archivo el respaldo anda igual, pero no sube nada y el panel lo marca
+# en rojo. El token se genera en el panel de Cloudflare (R2 > API tokens).
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 

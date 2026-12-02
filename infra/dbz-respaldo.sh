@@ -123,13 +123,66 @@ docker exec -i -e MYSQL_PWD "$MYSQL" mysql -u"$USUARIO_BASE" "$BASE" <<SQL 2>/de
 INSERT INTO salud (clave, valor) VALUES ('respaldo', '{"bytes":$TAMANO,"copias":$QUEDAN}')
   ON DUPLICATE KEY UPDATE valor = VALUES(valor), actualizado = CURRENT_TIMESTAMP;
 SQL
+
+# ----------------------------------------------------------------------------------
+# LA COPIA DE AFUERA
+#
+# Todo lo de arriba deja la copia en el MISMO disco que la base: cubre un DELETE mal hecho
+# o un bug, y no cubre perder el server. Desde el 2026-12-02 la copia del día se sube
+# además a un bucket de R2 (Cloudflare), con las credenciales de /etc/dbz-r2.env. Si ese
+# archivo no está, este paso no existe: el script sirve igual en una máquina sin bucket.
+#
+# Va con curl y su firma de AWS (--aws-sigv4), sin instalar nada: R2 habla el protocolo
+# de S3. Probado el 2026-12-02 contra el bucket de verdad: subir, bajar y comparar el
+# SHA-256.
+#
+# SE COMPRUEBA LO QUE QUEDÓ ARRIBA, no que el PUT haya contestado 200: se le pregunta al
+# bucket el ETag del objeto —que en una subida de una sola pieza es el MD5 del contenido—
+# y se compara con el del archivo local. Es el mismo principio del .parcial: una copia a
+# medias es peor que no tener ninguna, porque parece que hay copia y no hay.
+#
+# Y SÓLO SE ANOTA EN `salud` CUANDO COINCIDE. Si la subida falla, la fecha de
+# `respaldo_afuera` envejece sola y el panel se pone rojo, sin que nada tenga que avisar.
+# El script sale con error para que también se vea en `systemctl status dbz-respaldo`,
+# pero recién al final: la copia local ya quedó hecha y anotada.
+#
+# No se borra nada del bucket: son unos 325 KB por día, 120 MB por año, y el plan gratis
+# da 10 GB. Si alguna vez hay que podar, es una regla de ciclo de vida en el panel de R2.
+R2_CONF=/etc/dbz-r2.env
+FALLO_AFUERA=0
+if [ -r "$R2_CONF" ]; then
+  # shellcheck disable=SC1090
+  . "$R2_CONF"
+  OBJETO=$(basename "$ARCHIVO")
+  r2() { curl -sS -m 120 --aws-sigv4 'aws:amz:auto:s3' --user "$R2_KEY:$R2_SECRET" "$@"; }
+  CODIGO=$(r2 -o /dev/null -w '%{http_code}' -T "$ARCHIVO" "$R2_ENDPOINT/$R2_BUCKET/$OBJETO" 2>"$ERRORES" || true)
+  ARRIBA=$(r2 -I "$R2_ENDPOINT/$R2_BUCKET/$OBJETO" 2>/dev/null | tr -d '\r"' | sed -n 's/^[Ee][Tt]ag: *//p' || true)
+  LOCAL=$(md5sum < "$ARCHIVO" | cut -d' ' -f1)
+  if [ "$CODIGO" = 200 ] && [ "$ARRIBA" = "$LOCAL" ]; then
+    decir "copia de afuera: $OBJETO subido a R2 y comprobado contra el local"
+    docker exec -i -e MYSQL_PWD "$MYSQL" mysql -u"$USUARIO_BASE" "$BASE" <<SQL 2>/dev/null   || decir "no pude anotar la salud de la copia de afuera (la copia igual está)"
+INSERT INTO salud (clave, valor) VALUES ('respaldo_afuera', '{"bytes":$TAMANO,"objeto":"$OBJETO"}')
+  ON DUPLICATE KEY UPDATE valor = VALUES(valor), actualizado = CURRENT_TIMESTAMP;
+SQL
+  else
+    decir "LA COPIA DE AFUERA FALLÓ (http ${CODIGO:-sin respuesta}; md5 local $LOCAL, en el bucket '${ARRIBA:-nada}'). La copia local está bien."
+    tail -3 "$ERRORES"
+    FALLO_AFUERA=1
+  fi
+fi
 unset MYSQL_PWD
+exit "$FALLO_AFUERA"
 
 # ----------------------------------------------------------------------------------
 # RESTAURAR
 #
 # El volcado trae su propio CREATE DATABASE y sus DROP TABLE: reemplaza la base ENTERA.
 # Por eso el paso 2 no es opcional.
+#
+#   0. Si el server se perdió, las copias están en R2: en el panel de Cloudflare, R2 >
+#      cromeros-respaldos, se bajan con un click. Con el server andando y /etc/dbz-r2.env:
+#        . /etc/dbz-r2.env; curl --aws-sigv4 'aws:amz:auto:s3' --user "$R2_KEY:$R2_SECRET" \
+#          -o copia.sql.gz "$R2_ENDPOINT/$R2_BUCKET/dbz_cromeros-<fecha>.sql.gz"
 #
 #   1. Ver qué copias hay:
 #        ls -lh /var/backups/dbz
