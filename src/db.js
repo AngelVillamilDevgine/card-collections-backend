@@ -30,8 +30,20 @@ const TABLE_DEFINITIONS = [
      province    VARCHAR(40)  NULL,
      -- HMAC de la conexión desde la que se creó (nunca la IP). Ver signup.js y addSignupNet().
      signup_net  CHAR(64)     NULL,
+     -- El id del último aviso que esta cuenta cerró. Ver notices.js y addNoticeSeen().
+     notice_seen INT UNSIGNED NOT NULL DEFAULT 0,
      UNIQUE KEY usuario_unico (usuario),
      KEY alta_por_conexion (signup_net, creado)
+   ) ${TABLE_OPTIONS}`,
+
+  /* Los avisos que Angel le manda a todos (notices.js). Uno activo a la vez: publicar uno
+     nuevo apaga el anterior. Quién lo vio no vive acá sino en `usuario.notice_seen`. */
+  `CREATE TABLE IF NOT EXISTS notice (
+     id      INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+     title   VARCHAR(80)  NOT NULL,
+     body    VARCHAR(600) NOT NULL,
+     active  TINYINT UNSIGNED NOT NULL DEFAULT 1,
+     created DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
    ) ${TABLE_OPTIONS}`,
 
   // Se guarda el sha256 del token, no el token: si alguien se lleva la base, no se
@@ -222,7 +234,20 @@ export async function prepareSchema(pool) {
   await addProfileColumns(pool)
   await normalizeWhatsappColumn(pool)
   await addSignupNet(pool)
+  await addNoticeSeen(pool)
   await seedVisits(pool)
+}
+
+/* Qué aviso cerró cada cuenta. Migración aparte y no sólo en el CREATE, por lo de siempre:
+   CREATE TABLE IF NOT EXISTS no toca una tabla que ya existe. Con DEFAULT 0, para que la
+   versión vieja —que convive con la nueva en el deploy— siga insertando sin nombrarla. */
+async function addNoticeSeen(pool) {
+  const [rows] = await pool.query(
+    `SELECT 1 FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'usuario' AND COLUMN_NAME = 'notice_seen'`
+  )
+  if (!rows.length)
+    await pool.query('ALTER TABLE usuario ADD COLUMN notice_seen INT UNSIGNED NOT NULL DEFAULT 0')
 }
 
 /* De qué conexión salió cada alta, como HMAC (signup.js), para el tope de tres por día.

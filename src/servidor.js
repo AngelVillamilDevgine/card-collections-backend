@@ -11,6 +11,7 @@ import {
   changePassword, revokeOtherSessions, resetPassword,
 } from './auth.js'
 import { validateProfile, readProfile, saveProfile } from './profile.js'
+import { validateNotice, noticeFor, markNoticeSeen, publishNotice, repeatNotice, turnOffNotice, listNotices } from './notices.js'
 import { readCollection, saveCard, saveCards, replaceCollection, validateCard, validateBatch, validateReplacement, isValidCardKey } from './collection.js'
 import { recordUserVisit, buildAdminSummary, parseCollections, readHealth, todayInArgentina } from './stats.js'
 import { recordPulse, recordVisit } from './pulse.js'
@@ -368,14 +369,60 @@ export function createApp(pool, healthPool = pool) {
      solo lugar. */
   app.get('/api/yo', { preHandler: requireSession }, async (request) => {
     const admin = isAdmin(request.user.usuario)
+    /* El aviso que a esta cuenta le falta ver (notices.js). Viaja acá para no sumar un
+       pedido al arranque, y con el mismo criterio que la salud: si falla, la app entra igual. */
+    const notice = await noticeFor(pool, request.user.id).catch(() => null)
     return {
       usuario: request.user.usuario,
       admin,
       mustChange: Number(request.user.must_change) === 1,
+      /* EL MERCADO ESTÁ EN CONSTRUCCIÓN (2026-12-02): el botón lo ven todos, pero sólo se
+         le enciende a quien tenga esto en true, que por ahora son los admins. Lo decide el
+         servidor y no el front, porque el día que se abra para todos es un cambio acá. */
+      market: admin,
       /* Si la consulta falla, la app tiene que andar igual: un aviso que no se puede leer
          no puede ser motivo de que no entres a tus cartas. */
       ...(admin ? { salud: await readHealth(pool).catch(() => null) } : {}),
+      ...(notice ? { notice } : {}),
     }
+  })
+
+  /* --- Los avisos ------------------------------------------------------------------ */
+  /* Cerrar el aviso: queda anotado en la cuenta y no vuelve a salir, en ningún aparato. */
+  app.post('/api/notice/seen', { preHandler: requireSession }, async (request, reply) => {
+    if (!(await markNoticeSeen(pool, request.user.id, request.body?.id)))
+      return reply.code(400).send({ error: 'Falta decir qué aviso.' })
+    return reply.code(204).send()
+  })
+
+  /* Publicarlos es sólo del admin. A cualquier otro, el mismo 404 que una dirección que no
+     existe, igual que el resto de /api/admin/. */
+  app.get('/api/admin/notices', { preHandler: requireSession }, async (request, reply) => {
+    if (!isAdmin(request.user.usuario)) return reply.callNotFound()
+    return { notices: await listNotices(pool) }
+  })
+
+  app.post('/api/admin/notices', { preHandler: requireSession }, async (request, reply) => {
+    if (!isAdmin(request.user.usuario)) return reply.callNotFound()
+    const { data, error } = validateNotice(request.body)
+    if (error) return reply.code(400).send({ error })
+    const id = await publishNotice(pool, data)
+    request.log.info({ by: request.user.usuario, notice: id }, 'aviso publicado')
+    return { notices: await listNotices(pool) }
+  })
+
+  app.post('/api/admin/notices/:id/repeat', { preHandler: requireSession }, async (request, reply) => {
+    if (!isAdmin(request.user.usuario)) return reply.callNotFound()
+    const id = await repeatNotice(pool, request.params.id)
+    if (!id) return reply.code(404).send({ error: 'Ese aviso no existe.' })
+    request.log.info({ by: request.user.usuario, notice: id }, 'aviso publicado de nuevo')
+    return { notices: await listNotices(pool) }
+  })
+
+  app.post('/api/admin/notices/:id/off', { preHandler: requireSession }, async (request, reply) => {
+    if (!isAdmin(request.user.usuario)) return reply.callNotFound()
+    if (!(await turnOffNotice(pool, request.params.id))) return reply.code(404).send({ error: 'Ese aviso no existe.' })
+    return { notices: await listNotices(pool) }
   })
 
   /* --- Mi perfil, para todos ------------------------------------------------------ */
