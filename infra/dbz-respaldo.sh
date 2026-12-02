@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Copia diaria de la base de las cartas.
 #
-# SÓLO de `dbz_cromeros`, entera. No toca las bases de los otros proyectos del servidor,
-# ni MongoDB, ni nada más de la máquina.
+# SÓLO de `dbz_cromeros`, entera. Nació en un VPS compartido, donde importaba no tocar
+# las bases de los otros proyectos; en el server propio (desde el 2026-12-02) es la única
+# base que hay, y el script sigue igual.
 #
 # CUÁNTAS TABLAS TIENE LA BASE NO SE ESCRIBE ACÁ: se le pregunta a la base. Acá decía
 # «las cuatro tablas (usuario, carta, sesion, visita)» y el esquema crea CINCO desde el
@@ -22,14 +23,14 @@ set -euo pipefail
 BASE=dbz_cromeros
 DESTINO=/var/backups/dbz
 DIAS=30                          # cuántos días de copias se guardan
-MINIMO=5000                      # bytes; el volcado real ronda los 20 KB
+MINIMO=5000                      # bytes; el volcado real ronda los 325 KB (2026-12)
 CREDENCIALES=/etc/dbz-respaldo.cnf
 
 decir() { echo "[respaldo] $*"; }
 
 # Las credenciales NO están en este script. Viven en un archivo sólo-root, y son las del
-# usuario `dbz`, que sólo tiene permisos sobre esta base — no las de root del MySQL, que
-# es compartido con los proyectos de clientes.
+# usuario `dbz`, que sólo tiene permisos sobre esta base — no las de root del MySQL: un
+# respaldo no tiene por qué poder más que leer lo que copia.
 if [ ! -r "$CREDENCIALES" ]; then
   decir "falta $CREDENCIALES; no puedo entrar a la base"
   exit 1
@@ -141,12 +142,13 @@ unset MYSQL_PWD
 #        docker exec -i mysql-db mysql --defaults-extra-file=/etc/dbz-respaldo.cnf \
 #          -e 'SELECT COUNT(*) FROM dbz_restore_prueba.usuario'
 #
-#      (el usuario `dbz` sólo tiene permisos sobre dbz_cromeros, así que para esta prueba
-#       hay que crear la base y darle permisos, o usar root)
+#      (es lo que hace solo, una vez por semana, dbz-probar-restauracion.sh: el usuario
+#       `dbz` tiene permiso sobre esa base de descarte y sobre ninguna otra)
 #
-#   3. Recién si eso dio bien, encima de la de verdad:
+#   3. Recién si eso dio bien, encima de la de verdad. La clave de root del MySQL del
+#      server propio está en /root/.dbz-mysql-root:
 #        zcat /var/backups/dbz/dbz_cromeros-<fecha>.sql.gz \
-#          | docker exec -i mysql-db mysql -uroot -p
+#          | docker exec -i -e MYSQL_PWD="$(cat /root/.dbz-mysql-root)" mysql-db mysql -uroot
 #
 #   4. Reiniciar la API para que suelte las conexiones viejas:
 #        docker service update --force dbz-api_api

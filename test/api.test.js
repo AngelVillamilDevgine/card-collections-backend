@@ -4,7 +4,7 @@
 // Necesita un MySQL de verdad, porque el SQL es la mitad de lo que hay que probar.
 // Levantar uno descartable:
 //   docker run -d --name dbz-mysql-prueba -e MYSQL_ROOT_PASSWORD=prueba \
-//     -e MYSQL_DATABASE=dbz_prueba -p 3307:3306 mysql:8
+//     -e MYSQL_DATABASE=dbz_prueba -p 3307:3306 mysql:9
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createDbPool, prepareSchema } from '../src/db.js'
@@ -415,7 +415,7 @@ test('el reemplazo masivo tampoco acepta cantidades basura', async () => {
    UTC, y nada lo garantizaba: dependía de con qué huso levantara el contenedor. */
 /* Con el bodyLimit de 2 MB entran mas de 139.000 claves de formato valido en un solo
    pedido, y no habia nada que lo impidiera: una cuenta podia dejar millones de filas en
-   el MySQL que comparten los proyectos de clientes. */
+   la base (que cuando se escribió esto era además la que compartían otros proyectos). */
 /* El número sale de MAX_REPLACE_KEYS y no está escrito a mano, que era justo el problema: el
    test decía 3000 «porque el catálogo son 1936» y el día que el catálogo creció se puso
    rojo pidiendo que se rechazara algo que ahora tiene que entrar. */

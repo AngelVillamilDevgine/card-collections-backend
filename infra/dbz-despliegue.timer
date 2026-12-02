@@ -7,7 +7,7 @@ OnBootSec=2min
 # intervalo, systemd no larga otra vuelta encima: espera a que termine.
 #
 # Cinco y no dos: cada vuelta gasta una llamada de la cuota de GitHub, que sin token
-# son 60 por hora y son POR IP, o sea compartidas con todo lo que corre en el VPS.
+# son 60 por hora y son POR IP. En el VPS compartido de antes eran de toda la máquina.
 # Con dos minutos este timer se comía 30 de 60 él solo. Con cinco son 12, y quedan
 # 48 para el resto de la máquina. Lo que se paga es que un deploy puede tardar hasta
 # tres minutos más en arrancar, y no hay nadie esperándolo.

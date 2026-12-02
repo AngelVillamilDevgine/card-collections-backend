@@ -6,7 +6,7 @@ OnCalendar=daily
 # Si el servidor estuvo apagado a esa hora, la saca al arrancar en vez de saltearla.
 Persistent=true
 # Para no caer en el mismo minuto que todo lo demas que corre "daily" en esta maquina,
-# que es compartida con los proyectos de clientes.
+# (viene del VPS compartido de antes; en el server propio no molesta y se queda).
 RandomizedDelaySec=20min
 AccuracySec=1min
 

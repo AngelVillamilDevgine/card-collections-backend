@@ -1,25 +1,23 @@
-# La API como un servicio más del swarm, igual que el resto de lo que corre acá.
+# La API como servicio del swarm (de un solo nodo) del server propio, cromeros-prod.
 #
-# Primer despliegue (una vez):
-#   bash infra/preparar-base.sh        # base, usuario y secret dbz_mysql_url
+# Primer despliegue: lo hace `infra/armar-server.sh`, que arma la máquina entera —Docker,
+# Traefik, MySQL, la base, el secret dbz_mysql_url— y termina corriendo esto:
 #
-# ACÁ HABÍA UNA LÍNEA MÁS que mandaba crear un secret `dbz_secreto_proxy`, y se borró el
-# 2026-09-27: ese secret era la cabecera compartida del camino viejo —el front pedía /api
-# a sí mismo, una Function de Pages lo reenviaba al VPS sin cifrar con esa cabecera— y ese
-# camino se desarmó el 2026-09-18. Ningún servicio de este archivo lo usa: el bloque
-# `secrets` del final declara `dbz_mysql_url` y nada más. Quien siguiera la receta en una
-# emergencia creaba un secret al pepe y se quedaba esperando entender para qué era.
-#   DBZ_DOMINIO=api.cromeros.com.ar #   DBZ_ORIGENES=https://cromeros.com.ar,https://www.cromeros.com.ar #   DBZ_ADMINS=angelvillamil1234@gmail.com #   DBZ_IMAGEN=dbz-cromeros-api:<commit> #     docker stack deploy -c dbz-api.stack.yml --resolve-image never dbz-api
+#   DBZ_DOMINIO=api.cromeros.com.ar \
+#   DBZ_ORIGENES=https://card-collections-frontend.pages.dev,https://cromeros.com.ar,https://www.cromeros.com.ar \
+#   DBZ_ADMINS=angelvillamil1234@gmail.com \
+#   DBZ_IMAGEN=dbz-cromeros-api:<commit> \
+#     docker stack deploy -c dbz-api.stack.yml --resolve-image never dbz-api
 #
-# Los valores de arriba son los de VERDAD, los que están corriendo. Antes acá decía
-# cartas-api.devgine.com.ar y el pages.dev, que es la arquitectura anterior al dominio
-# propio: quien copiara esas líneas en una emergencia desplegaba una API que Traefik no
-# enruta y que el navegador corta por CORS, y lo iba a buscar en el front.
+# Los valores de arriba son los de VERDAD, los que están corriendo (leídos del servicio el
+# 2026-12-02). Quien copie otros en una emergencia despliega una API que Traefik no enruta
+# o que el navegador corta por CORS, y lo va a buscar en el front.
 #
-# Después el stack no se vuelve a tocar: dbz-despliegue.sh sólo le cambia la imagen.
-# La imagen no está en ningún registry —la construye el servidor—, por eso
-# --resolve-image never. Si hay que volver a correr el stack deploy, pasarle la que
-# está corriendo:
+# Después el stack no se vuelve a tocar: dbz-despliegue.sh sólo le cambia la imagen, así
+# que EDITAR ESTE ARCHIVO NO CAMBIA NADA hasta que alguien corra el stack deploy a mano (o
+# aplique el cambio con `docker service update`). La imagen no está en ningún registry —la
+# construye el servidor—, por eso --resolve-image never. Para volver a correrlo, pasarle la
+# que está corriendo:
 #   DBZ_IMAGEN=$(docker service inspect dbz-api_api --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}')
 version: "3.8"
 
@@ -56,13 +54,14 @@ services:
       PORT: "8787"
 
     # Un techo a los logs. El driver json-file, sin opciones, crece SIN LÍMITE, y lo
-    # hace sobre el mismo disco que usa el MySQL que comparten los proyectos de
-    # clientes — que está al 83%. Tres archivos de 10 MB: 30 MB como mucho, siempre.
+    # hace sobre el mismo disco que usa el MySQL. Tres archivos de 10 MB: 30 MB como
+    # mucho, siempre. En el server propio /etc/docker/daemon.json pone el mismo techo a
+    # todos los contenedores; esto queda igual, para que no dependa de ese archivo.
     #
     # El nivel se deja en `info` a propósito, aunque la auditoría sugería bajarlo a
     # `warn`: con el techo puesto el riesgo de disco ya está cerrado, y lo que se
     # perdería es justo el registro que sirve para entender qué pasó. El volumen real
-    # es chico — un toque de carta son dos líneas de ~200 bytes, y son 28 usuarios.
+    # es chico — un toque de carta son dos líneas de ~200 bytes.
     logging:
       driver: json-file
       options:
@@ -71,16 +70,15 @@ services:
 
     secrets: [dbz_mysql_url]
 
-    # El MySQL no es un servicio del swarm: es un contenedor suelto con el 3306
-    # publicado en el host. Desde acá se llega por la gateway de Docker, que es lo
-    # que resuelve host-gateway.
+    # El MySQL no es un servicio del swarm: es un contenedor suelto (mysql-db) con el
+    # 3306 publicado SÓLO en 127.0.0.1 y en 172.17.0.1, nunca en la IP pública. Desde
+    # acá se llega por la gateway de Docker, que es lo que resuelve host-gateway.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # 30 s de gracia al apagar (los 10 por defecto no alcanzan): al SIGTERM el servidor
-    # sigue sirviendo 18 s porque el Traefik del edge sondea el swarm cada 15 y mientras
-    # tanto le sigue mandando tráfico; recién después cierra (hasta 8 s más). Aplicado el
-    # 09-10 con `docker service update --stop-grace-period=30s dbz-api_api` — tocar este
-    # archivo solo no tiene efecto: el despliegue nunca re-aplica el stack.
+    # sigue sirviendo 18 s porque Traefik sondea el swarm cada 15 y mientras tanto le
+    # sigue mandando tráfico; recién después cierra (hasta 8 s más). Medido el 2026-12-02
+    # contra el Traefik propio: 506 pedidos durante un deploy, ninguno falló.
     stop_grace_period: 30s
 
     deploy:
@@ -94,9 +92,8 @@ services:
         - "traefik.http.routers.dbz-api.rule=Host(`${DBZ_DOMINIO:?falta DBZ_DOMINIO, y sin eso Traefik descarta el router y la API queda inalcanzable}`)"
         - "traefik.http.routers.dbz-api.entrypoints=websecure"
         # tls sin resolver: Traefik sirve su certificado autofirmado y Cloudflare, en modo
-        # Full, lo acepta. El resolver "le" usa credenciales de la cuenta de Devgine y no
-        # puede validar cromeros.com.ar: si quedara puesto, reintentaria contra Let's
-        # Encrypt y podria pegarle a los limites del stack edge, que es de los clientes.
+        # Full, lo acepta. El Traefik propio (edge.stack.yml) no tiene ningun resolver
+        # configurado. Para Full (strict) haria falta un certificado de origen de Cloudflare.
         - "traefik.http.routers.dbz-api.tls=true"
         - "traefik.http.services.dbz-api.loadbalancer.server.port=8787"
 
@@ -122,8 +119,8 @@ services:
 
       resources:
         limits:
-          # El servidor tiene 2 CPUs y 5.8 GB compartidos con el resto: esto no se
-          # puede comer la máquina si algo se descontrola.
+          # El servidor tiene 2 CPUs y 2 GB, y ahí mismo vive el MySQL: esto no se
+          # puede comer la máquina si algo se descontrola. Medido: usa unos 100 MB.
           cpus: "0.50"
           memory: 256M
 

@@ -52,7 +52,7 @@ const TABLE_DEFINITIONS = [
   // el que entra una vez y la usa todos los días figuraba como que no volvió nunca.
   /* Cómo le fue a lo que corre FUERA de la app: el respaldo diario y el despliegue.
      Esos dos viven en el servidor, no acá, y cuando fallan no se entera nadie — el
-     correo del VPS no llega a Gmail (probado: rebota), así que no hay a dónde avisar.
+     correo del servidor no llega a Gmail (probado en el VPS de antes: rebota), así que no hay a dónde avisar.
      La base sí la ven los dos lados, así que se usa de canal: ellos escriben acá y el
      panel de números lo muestra. Si algo deja de correr, la fecha se pone vieja sola y
      eso mismo es el aviso. */

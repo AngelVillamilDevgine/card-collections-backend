@@ -105,7 +105,7 @@ export function createApp(pool, healthPool = pool) {
      balde con todos los que hagan lo mismo.
 
      LO QUE ESTO NO CIERRA, para que quede escrito: quien le pegue **directo al origen**
-     por el 443 (que pasa la lista blanca de Dattaweb) y encima se invente la cabecera,
+     por el 443 (que está abierto a internet) y encima se invente la cabecera,
      sigue estrenando contador. Cerrarlo del todo es de red, no de esta app: que al
      origen sólo lleguen los rangos de Cloudflare. Está anotado como hallazgo aparte. */
   const getClientIp = (request) => {
@@ -563,8 +563,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
      rotación. Los números tienen que cerrar con la gracia del swarm: 18 de drenaje
      + hasta 8 de cierre < 30 s de stop_grace_period (subido de los 10 por defecto con
      `docker service update --stop-grace-period=30s dbz-api_api`; el stack lo documenta,
-     pero el stack no se re-aplica solo). El Traefik del edge es de los clientes y no se
-     toca: por eso el arreglo vive de este lado.
+     pero el stack no se re-aplica solo). Nació cuando el Traefik era de los clientes y no
+     se podía tocar; en el server propio el Traefik es nuestro, pero sondea igual cada 15 s
+     y el arreglo sigue haciendo falta (medido el 2026-12-02: 506 pedidos, ningún fallo).
 
      SIGINT queda inmediato: es el Ctrl+C de npm run dev, y ahí no hay ningún Traefik
      esperando. Ojo si algún día el dev corre en Linux o Mac: node --watch reinicia al

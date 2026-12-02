@@ -28,7 +28,7 @@
 #     teclado, como siempre.
 #
 # Correrlo a mano de vez en cuando sigue valiendo, sobre todo después de tocar el esquema:
-#   scp -P 5733 infra/dbz-probar-restauracion.sh root@149.50.131.169:/tmp/ && ssh ... /tmp/...
+#   systemctl start dbz-restauracion && journalctl -u dbz-restauracion -n 30
 # `-e` NO es opcional, y su ausencia era el peor defecto de este script: su UNICO
 # trabajo es contestar «¿la copia sirve?» y su modo de falla devolvia la respuesta mas
 # tranquilizadora posible. Con la clave mal escrita, cada consulta fallaba en silencio

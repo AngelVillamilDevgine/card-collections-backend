@@ -2,8 +2,10 @@
 # Despliega sola la API cuando aparece un commit nuevo en main con los tests en verde.
 #
 # La corre dbz-despliegue.timer cada CINCO minutos, no cada dos: sin token la API de
-# GitHub deja 60 consultas por hora y son por IP, o sea compartidas con todo lo que corre
-# en el VPS — con dos minutos este timer se comía 30 de 60 él solo. No usa ningún secreto: el repo es
+# GitHub deja 60 consultas por hora y son por IP. Esto nació en un VPS compartido, donde
+# esa cuota era de toda la máquina y con dos minutos este timer se comía 30 de 60 él solo;
+# en el server propio (desde el 2026-12-02) la IP es sólo nuestra y con 12 por hora sobra.
+# No usa ningún secreto: el repo es
 # público, así que ver el último commit, saber si pasaron sus tests y bajar el código
 # se hace sin credenciales. Por eso no hay Docker Hub ni claves SSH en GitHub.
 #
@@ -79,10 +81,11 @@ tarea_viva() {
 # --- 1. Qué dice GitHub del último commit ------------------------------------------
 # Una sola consulta por vuelta: check-runs de main trae el SHA y el resultado de los
 # tests juntos.
-# La cuota de la API de GitHub sin token son 60 por hora y es POR IP: la comparte
-# todo el VPS. Este timer se comía la mitad él solo, y si otro proceso de la máquina
-# consultaba GitHub se quedaban los dos sin nada y los deploys se congelaban hasta
-# una hora, en silencio.
+# La cuota de la API de GitHub sin token son 60 por hora y es POR IP. En el VPS
+# compartido donde nació esto la compartía toda la máquina: este timer se comía la mitad
+# él solo, y si otro proceso consultaba GitHub se quedaban los dos sin nada y los deploys
+# se congelaban hasta una hora, en silencio. En el server propio no hay con quién
+# compartirla, pero el cuidado se queda: no cuesta nada y cubre el día que haya otro.
 #
 # Lo primero que se probó fue mandar el ETag para que GitHub conteste 304. NO SIRVE:
 # se midió contra la API de verdad y los 304 gastan cuota igual cuando no hay token
@@ -167,10 +170,10 @@ fi
 # --- 2. Construir -------------------------------------------------------------------
 decir "commit nuevo con los tests en verde: $CORTO (hoy corre $ACTUAL)"
 
-# Con poco disco no se construye, y no es por cuidar este proyecto: un build que llena
-# el disco deja sin poder escribir al MySQL que comparten los proyectos de clientes, y
-# InnoDB con el disco lleno se pone en sólo lectura o se corrompe. La diferencia es
-# entre "hoy no despliego" y "se corrompió la base de un cliente".
+# Con poco disco no se construye: un build que llena el disco deja sin poder escribir al
+# MySQL, que vive en este mismo disco, y InnoDB con el disco lleno se pone en sólo
+# lectura o se corrompe. La diferencia es entre "hoy no despliego" y "se corrompió la
+# base". (En el VPS compartido de antes esa base era además la de los clientes.)
 #
 # No se anota como descartado: en cuanto haya lugar, se reintenta solo en la próxima
 # vuelta del timer.
@@ -205,6 +208,10 @@ git -C "$TRABAJO" checkout -q FETCH_HEAD
 # de los clientes. El radio de explosión de una cuenta de GitHub comprometida no era esta
 # app: era el servidor entero.
 #
+# Eso se midió en el VPS compartido de antes. En el server propio ya no hay bases ajenas,
+# pero la cuenta es la misma en chico: el build corre como root y alcanza el MySQL de la
+# app en 172.17.0.1:3306. El portón se queda.
+#
 # Aislar la red del build no alcanza: se probó, `--network=none` efectivamente corta el
 # acceso al 3306, pero nuestro build necesita internet para el `npm ci`. Lo que sí cierra
 # el agujero es que el Dockerfile no venga de afuera. Si el del commit no es exactamente
@@ -219,7 +226,8 @@ git -C "$TRABAJO" checkout -q FETCH_HEAD
 #
 # Lo que NO cierra: una dependencia comprometida sigue llegando al contenedor y corriendo
 # ahí en tiempo de ejecución. Eso se acota con `--ignore-scripts` en el `npm ci` (no
-# ejecuta nada al instalar) y, sobre todo, cerrando el MySQL compartido, que es el #1.
+# ejecuta nada al instalar) y con que el contenedor sólo conozca la clave del usuario
+# `dbz`, que no ve más que su base.
 if [ ! -s "$REFERENCIA_DOCKERFILE" ]; then
   decir "falta $REFERENCIA_DOCKERFILE: no sé qué Dockerfile está aprobado, así que no construyo"
   decir "  se aprueba con: sha256sum Dockerfile | cut -d' ' -f1 > $REFERENCIA_DOCKERFILE"
@@ -344,11 +352,11 @@ docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(devgine/)?dbz-cro
 decir "imágenes que quedan: $(tr '\n' ' ' < "$GUARDAR")"
 rm -f "$GUARDAR"
 
-# La caché de build crece en cada deploy y el disco está al 83%. Pero `buildx prune` es
-# GLOBAL: no se puede filtrar por proyecto, así que un `--max-used-space 1gb` le borra
-# la caché a cualquiera que construya en esta máquina. Hoy no le quita nada a nadie
-# porque nadie más construye acá; deja de ser cierto el día que alguien lo haga, y ese
-# día nadie va a relacionar sus builds lentos con este timer.
+# La caché de build crece en cada deploy y el disco es chico (24 GB en el server propio).
+# Pero `buildx prune` es GLOBAL: no se puede filtrar por proyecto, así que un
+# `--max-used-space 1gb` le borra la caché a cualquiera que construya en esta máquina.
+# Hoy no le quita nada a nadie porque nadie más construye acá; deja de ser cierto el día
+# que alguien lo haga, y ese día nadie va a relacionar sus builds lentos con este timer.
 #
 # Dos cambios para que eso no pase: sólo se poda cuando el disco está de verdad
 # apretado, y se poda por ANTIGÜEDAD en vez de por tamaño — lo más viejo es lo que
@@ -356,8 +364,8 @@ rm -f "$GUARDAR"
 #
 # Para aislarlo del todo habría que darle a este proyecto su propio builder
 # (`docker buildx create --name dbz`) y podar sólo ése, y eso deja un contenedor
-# buildkit corriendo para siempre en una máquina de 5.8 GB compartida. Se deja
-# anotado y no se hace hasta que haya otro proyecto construyendo acá.
+# buildkit corriendo para siempre en una máquina de 2 GB. Se deja anotado y no se hace
+# hasta que haya otro proyecto construyendo acá.
 LIBRE_AHORA=$(df --output=avail -BM /var/lib/docker | tail -1 | tr -dc '0-9')
 if [ "${LIBRE_AHORA:-999999}" -lt $((DISCO_MINIMO_MB * 2)) ]; then
   decir "quedan ${LIBRE_AHORA}M libres: podo la caché de build de más de una semana"

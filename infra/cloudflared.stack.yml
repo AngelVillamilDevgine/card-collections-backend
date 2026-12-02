@@ -8,13 +8,14 @@
 # `proxy`. No hay intermediarios y no hay nada sin cifrar.
 #
 # QUÉ COMPRARÍA ENTONCES, que es por lo que este archivo no se borró: hoy el origen tiene
-# el 443 abierto a internet y pasa la lista blanca de Dattaweb. El freno a la fuerza bruta
+# el 443 abierto a internet. El freno a la fuerza bruta
 # confía en `CF-Connecting-IP`, y eso se sostiene porque Cloudflare rechaza con 403, en el
 # borde, cualquier pedido que traiga una cabecera CF-* puesta por el cliente. Pero quien le
 # pegue DIRECTO al origen por el 443, salteando Cloudflare, se la inventa y estrena
 # contador. Con el túnel no hay puerto que golpear: el contenedor sale hacia afuera y nadie
 # entra. La otra forma de cerrarlo es de red —que al origen sólo lleguen los rangos de
-# Cloudflare— y esa toca el stack `edge`, que es de los clientes.
+# Cloudflare—. En el VPS compartido eso tocaba el Traefik de los clientes; en el server
+# propio (desde el 2026-12-02) el Traefik es nuestro y se puede hacer ahí. Sigue pendiente.
 #
 # Si alguna vez se despliega:
 #
@@ -40,7 +41,7 @@ services:
     environment:
       TUNNEL_TOKEN: ${DBZ_TUNEL_TOKEN}
     # Sin ports: el túnel sale hacia afuera, nadie entra. Por eso tampoco le afecta la
-    # lista blanca de puertos de Dattaweb.
+    # filtro de puertos del proveedor.
     networks: [proxy]
 
     deploy:
@@ -50,7 +51,7 @@ services:
         delay: 5s
       resources:
         limits:
-          # El servidor tiene 2 CPUs compartidas con los proyectos de clientes.
+          # El servidor tiene 2 CPUs y 2 GB para todo.
           cpus: "0.25"
           memory: 128M
 

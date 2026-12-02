@@ -7,6 +7,6 @@ Wants=docker.service
 Type=oneshot
 ExecStart=/usr/local/bin/dbz-probar-restauracion.sh
 # Restaurar 35 KB y contar cinco tablas son segundos. Si tarda más que esto es porque el
-# MySQL compartido está trabado, y ahí conviene que falle y no que se quede colgado
-# ocupando una conexión de la base de los clientes.
+# MySQL está trabado, y ahí conviene que falle y no que se quede colgado ocupando
+# una conexión de la base.
 TimeoutStartSec=10min
