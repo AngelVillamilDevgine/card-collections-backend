@@ -55,9 +55,17 @@ trap 'rm -f "$ERRORES" "$PARCIAL"' EXIT INT TERM
 # --single-transaction: consistente sin trabar las tablas, que la app está usando en vivo.
 # --no-tablespaces: si no, pediría el privilegio PROCESS, que el usuario `dbz` no tiene
 #   ni tiene por qué tener.
+# --set-gtid-purged=OFF y --skip-masking-policies: las dos son del MySQL 9.7 del server
+#   propio (2026-12-02). El 9.7 trae los GTID encendidos, y con eso mysqldump quiere hacer
+#   un FLUSH TABLES que pide RELOAD —«Access denied; you need RELOAD or FLUSH_TABLES»— y
+#   además mete en el volcado un SET GLOBAL GTID_PURGED que el usuario `dbz` no puede
+#   ejecutar al restaurar. Y por defecto intenta volcar «masking policies» leyendo una
+#   tabla de `mysql` que `dbz` no ve. Ninguna de las dos cosas le sirve a una copia lógica
+#   de una sola base; apagarlas es mejor que darle permisos globales al respaldo.
 if ! docker exec -i "$MYSQL" mysqldump \
        --defaults-extra-file=/dev/stdin \
        --single-transaction --no-tablespaces --routines --triggers \
+       --set-gtid-purged=OFF --skip-masking-policies \
        --databases "$BASE" < "$CREDENCIALES" 2>"$ERRORES" | gzip -9 > "$PARCIAL"; then
   decir "mysqldump falló:"
   tail -5 "$ERRORES"

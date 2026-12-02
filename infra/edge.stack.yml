@@ -1,0 +1,57 @@
+# El Traefik del server PROPIO (cromeros-prod, desde el 2026-12-02). En el VPS de Devgine
+# el edge era de los clientes y no se tocaba; acá es nuestro y existe sólo para la API.
+#
+#   docker network create --driver overlay --attachable proxy     # una vez
+#   docker stack deploy -c edge.stack.yml edge
+#
+# Es la misma versión mayor y la misma forma que el de allá, a propósito: las etiquetas de
+# dbz-api.stack.yml y los 18 s de drenaje del apagado de la API están pensados contra un
+# Traefik v2 en modo swarm, que descubre los cambios por sondeo cada 15 s.
+version: "3.8"
+
+services:
+  traefik:
+    image: traefik:v2.11
+    command:
+      - --providers.docker.swarmMode=true
+      - --providers.docker.network=proxy
+      - --providers.docker.exposedbydefault=false
+      - --entrypoints.websecure.address=:443
+      # El access log en JSON es lo que permitió ver los 504 de cada deploy (2026-10-15).
+      # El techo de tamaño lo pone /etc/docker/daemon.json, para todos los contenedores.
+      - --accesslog=true
+      - --accesslog.format=json
+      - --log.level=INFO
+      # Sin resolver de certificados: sirve su autofirmado y Cloudflare, en modo Full, lo
+      # acepta. Para Full (strict) haría falta un certificado de origen de Cloudflare.
+      # Sin dashboard: nadie lo mira y es una superficie más.
+
+    # SÓLO EL 443. Cloudflare entra siempre por ahí y la redirección http -> https la hace
+    # en el borde, así que el 80 no lo usa nadie. Y publicar un puerto de más no es gratis:
+    # el 2026-10-24, en el VPS de Devgine, el 80 chocó con otro proceso al arrancar y Docker
+    # dejó al servicio sin NINGUNO de sus puertos, el 443 incluido.
+    ports:
+      - target: 443
+        published: 443
+        protocol: tcp
+        mode: ingress
+
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [proxy]
+
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+      restart_policy:
+        condition: any
+        delay: 5s
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 128M
+
+networks:
+  proxy:
+    external: true
