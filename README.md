@@ -30,19 +30,36 @@ token, nunca de la URL: no hay forma de pedir la colección de otro.
 | `POST` | `/api/sesion` | entrar. Mismo cuerpo, misma respuesta |
 | `DELETE` | `/api/sesion` | salir: borra la sesión del servidor |
 | `PUT` | `/api/clave` | cambiar la clave; cierra las otras sesiones de la cuenta |
-| `GET` | `/api/yo` | la cuenta del token: `{usuario, admin, mustChange}` (y la salud, si es admin) |
+| `GET` | `/api/yo` | la cuenta del token: `{usuario, admin, mustChange, market}`, más `notice` si hay un aviso que no vio (y la salud, si es admin) |
 | `GET` `PUT` | `/api/profile` | el perfil: nombre, WhatsApp y provincia |
+| `POST` | `/api/notice/seen` | `{id}` — deja anotado que esa cuenta ya vio el aviso |
 | `GET` | `/api/coleccion` | `{estados, cantidades}` |
 | `PUT` | `/api/cartas/:clave` | `{cantidad, estado}` — una carta sola |
 | `POST` | `/api/cartas/lote` | varias cartas de una; es lo que usa la «Carga masiva» |
 | `PUT` | `/api/coleccion` | reemplaza todo. La usa «Restaurar una copia» |
 | `GET` | `/api/admin/resumen` | los números del panel. A quien no es admin, 404 |
 | `POST` | `/api/admin/reset-password` | clave provisoria para una cuenta. Sólo admin |
+| `GET` `POST` | `/api/admin/notices` | los avisos para todos: listar y publicar. `POST …/:id/repeat` lo muestra de nuevo y `POST …/:id/off` lo apaga. Sólo admin |
+| `GET` `POST` | `/api/market/listings` | el feed del Mercado (`?collection=&kind=&mine=1`) y crear un borrador |
+| `POST` | `/api/market/listings/:id/photos` | una foto, como la imagen pelada (`Content-Type: image/jpeg`). Hasta 4 |
+| `POST` | `/api/market/listings/:id/publish` | de borrador a revisión; la de un admin sale aprobada |
+| `POST` | `/api/market/listings/:id/status` | `{status}` — pausar, volver a publicar o dar por vendida |
+| `DELETE` | `/api/market/listings/:id` | borrarla, con sus fotos (y `…/photos/:photoId`, una foto de un borrador) |
+| `GET` | `/api/admin/market/pending` | lo que espera revisión. `POST /api/admin/market/listings/:id/approve` o `…/reject` decide. Sólo admin |
 | `POST` | `/api/pulse` | contadores anónimos de la puerta de entrada; contesta 204 siempre |
 | `GET` | `/api/salud` | sin token; toca la base. La mira el deploy |
 
 `PUT /api/cartas/:clave` es el camino de todos los días: un toque manda una carta y no
 la colección entera. Cantidad `0` borra la carta y su condición, igual que en la app.
+
+**El Mercado está en construcción**: hoy `/api/market/…` le contesta 404 a quien no es
+admin (lo decide `canUseMarket`, en `src/servidor.js`, que es también lo que manda `market`
+en `/api/yo`). Una publicación nace como borrador, se le suben las fotos de a una y recién
+ahí se publica; las reglas están en `src/market.js`. Las fotos van a un bucket de R2
+(`src/photos.js`): las credenciales entran por `DBZ_FOTOS_FILE` —un archivo con
+`R2_ENDPOINT`, `R2_BUCKET`, `R2_KEY` y `R2_SECRET`, que en el servidor es el secret
+`dbz_r2_fotos`— y `DBZ_FOTOS_URL` es el dominio público por el que se leen. Sin esas dos
+variables todo lo demás anda igual, y subir una foto contesta 503.
 
 ## Cómo se guarda
 
