@@ -479,8 +479,9 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
 
   app.get('/api/market/listings', { preHandler: requireSession }, async (request, reply) => {
     if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
-    const { collection, kind, mine } = request.query ?? {}
-    return { listings: await listListings(pool, photoStore, { viewerId: request.user.id, mine: mine === '1', collection, kind }) }
+    /* `seller`: el catálogo de un vendedor, que es el feed con un filtro más (ver `listListings`). */
+    const { collection, kind, mine, seller } = request.query ?? {}
+    return { listings: await listListings(pool, photoStore, { viewerId: request.user.id, mine: mine === '1', collection, kind, seller }) }
   })
 
   /* Una sola, por su número: es a donde llega quien abrió un enlace compartido. */
@@ -549,8 +550,8 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
      él— y `mine` ni se lee: mande lo que mande quien pregunta, la respuesta es la misma. */
   app.get('/api/market/public/listings', async (request, reply) => {
     if (!canUseMarket(null)) return reply.callNotFound()
-    const { collection, kind } = request.query ?? {}
-    return { listings: await listPublicListings(pool, photoStore, { collection, kind }) }
+    const { collection, kind, seller } = request.query ?? {}
+    return { listings: await listPublicListings(pool, photoStore, { collection, kind, seller }) }
   })
 
   app.get('/api/market/public/listings/:id', async (request, reply) => {

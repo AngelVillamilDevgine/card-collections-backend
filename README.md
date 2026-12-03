@@ -40,9 +40,9 @@ token, nunca de la URL: no hay forma de pedir la colección de otro.
 | `GET` | `/api/admin/resumen` | los números del panel. A quien no es admin, 404 |
 | `POST` | `/api/admin/reset-password` | clave provisoria para una cuenta. Sólo admin |
 | `GET` `POST` | `/api/admin/notices` | los avisos para todos: listar y publicar. `POST …/:id/repeat` lo muestra de nuevo y `POST …/:id/off` lo apaga. Sólo admin |
-| `GET` `POST` | `/api/market/listings` | el feed del Mercado (`?collection=&kind=&mine=1`) y crear un borrador |
+| `GET` `POST` | `/api/market/listings` | el feed del Mercado (`?collection=&kind=&mine=1`, y `?seller=<número>` para el catálogo de un vendedor) y crear un borrador |
 | `GET` | `/api/market/listings/:id` | una sola, por su número: a donde llega quien abre un enlace compartido |
-| `GET` | `/api/market/public/listings` | **sin sesión**: el feed de lo publicado y vigente (`?collection=&kind=`). Del vendedor, el nombre de pila y la provincia; **el WhatsApp no viaja** |
+| `GET` | `/api/market/public/listings` | **sin sesión**: el feed de lo publicado y vigente (`?collection=&kind=&seller=`). Del vendedor, su número, el nombre de pila y la provincia; **el WhatsApp no viaja** |
 | `GET` | `/api/market/public/listings/:id` | **sin sesión**: una publicada, por su número, con lo mismo. Lo que no está a la vista, 404 |
 | `GET` | `/api/market/share/:id` | **sin sesión**: título, precio y portada de una publicada, para armar la vista previa al compartirla. Nada del vendedor |
 | `POST` | `/api/market/listings/:id/photos` | una foto, como la imagen pelada (`Content-Type: image/jpeg`). Hasta 4 |
@@ -68,6 +68,13 @@ publicado a cualquiera —es lo que ve quien abre un enlace compartido sin haber
 nunca el WhatsApp del vendedor: una dirección pública que devuelve teléfonos es una lista
 para quien quiera juntarlos. Ese dato sale sólo por las rutas con sesión. Pasan por
 `canUseMarket` como las demás: si el Mercado se cierra, se cierran con él.
+
+**El catálogo de un vendedor es el feed con un filtro más**, `?seller=<número>`: lo aprobado
+y vigente de esa cuenta. Cada publicación lleva ese número en `seller.id`. No hay una ruta de
+«perfil»: el nombre y la provincia viajan pegados a cada publicación a la vista, así que de
+una cuenta sin nada publicado no se puede saber nada —la lista viene vacía, igual que para
+una que no existe—. Un `seller` que no es un número también trae la lista vacía, no el feed
+entero.
 
 Las fotos van a un bucket
 de R2 (`src/photos.js`): las credenciales entran por `DBZ_FOTOS_FILE` —un archivo con

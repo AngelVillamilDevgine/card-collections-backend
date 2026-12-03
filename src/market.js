@@ -302,6 +302,10 @@ async function withPhotos(pool, store, rows, viewerId, { showAccount = false, co
        WhatsApp. El mail —la cuenta— sólo se le muestra al admin, que la necesita para moderar.
        Y a quien mira SIN SESIÓN (`contact: false`) el WhatsApp no le viaja: ver `listPublicListings`. */
     seller: {
+      /* El número del vendedor: es lo que arma la dirección de SU catálogo (`?seller=`, más
+         abajo). No abre ninguna puerta —de quién es cada cosa lo dice siempre el token— y con
+         él sólo se puede pedir lo que ese vendedor ya tiene a la vista. */
+      id: r.usuario_id,
       name: r.first_name,
       province: r.province,
       ...(contact ? { whatsapp: r.whatsapp } : {}),
@@ -313,9 +317,22 @@ async function withPhotos(pool, store, rows, viewerId, { showAccount = false, co
 
 /* EL FEED: lo aprobado y vigente, lo más nuevo primero. Con `mine`, las de esa cuenta en
    cualquier estado —incluidos los borradores, que nadie más ve—. */
-export async function listListings(pool, store, { viewerId, mine = false, collection = null, kind = null, contact = true } = {}) {
+/* EL CATÁLOGO DE UN VENDEDOR (2026-12-03). Angel: «me gustaría que cada vendedor tenga su propio
+   compartir catálogo». Es el MISMO feed con un filtro más, `seller`: lo aprobado y vigente de
+   esa cuenta, y nada más. No hay una ruta de «perfil del vendedor» a propósito: el nombre y la
+   provincia viajan pegados a cada publicación a la vista, así que de una cuenta que no tiene
+   nada publicado no se puede saber NADA —ni cómo se llama, ni si existe—: la lista viene vacía.
+   Un `seller` que no es un número tampoco trae el feed entero: trae la lista vacía, que si no
+   la pantalla mostraría el Mercado completo diciendo que es de un vendedor. Con `mine` no se
+   mira: «las mías» ya son de una sola cuenta, y la dice el token. */
+export async function listListings(pool, store, { viewerId, mine = false, collection = null, kind = null, seller = null, contact = true } = {}) {
   const where = mine ? ['l.usuario_id = ?'] : [`l.status = 'approved'`, 'l.expires > NOW()']
   const params = mine ? [viewerId] : []
+  if (!mine && seller !== null && seller !== undefined && seller !== '') {
+    if (!/^[1-9]\d{0,9}$/.test(String(seller))) return []
+    where.push('l.usuario_id = ?')
+    params.push(Number(seller))
+  }
   if (typeof collection === 'string' && COLLECTION_ID.test(collection)) { where.push('l.collection = ?'); params.push(collection) }
   if (KINDS.includes(kind)) { where.push('l.kind = ?'); params.push(kind) }
   const [rows] = await pool.query(
@@ -359,8 +376,8 @@ export async function findListing(pool, store, listingId, { viewerId, admin = fa
        provincia; el mail, como siempre, nunca.
    Lo demás es lo que su dueño escribió para que se vea: título, descripción, precio y fotos
    (que ya eran públicas por su dirección). */
-export const listPublicListings = (pool, store, { collection = null, kind = null } = {}) =>
-  listListings(pool, store, { viewerId: null, collection, kind, contact: false })
+export const listPublicListings = (pool, store, { collection = null, kind = null, seller = null } = {}) =>
+  listListings(pool, store, { viewerId: null, collection, kind, seller, contact: false })
 
 export const findPublicListing = (pool, store, listingId) =>
   findListing(pool, store, listingId, { viewerId: null, contact: false })

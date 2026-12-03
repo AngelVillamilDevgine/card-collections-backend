@@ -64,6 +64,9 @@ const register = async (user) => {
   assert.equal(r.statusCode, 200, r.body)
   return r.json().token
 }
+/* El número de una cuenta: es el que lleva cada publicación en `seller.id` y el que arma la
+   dirección de su catálogo. */
+const idOf = async (user) => (await pool.query('SELECT id FROM usuario WHERE usuario = ?', [user]))[0][0].id
 const withProfile = async (token) => {
   const r = await app.inject({ method: 'PUT', url: '/api/profile', headers: auth(token),
     payload: { firstName: 'Gabriel', middleName: '', lastName: 'Rivarola', whatsapp: '+54 9 351 671-0050', province: 'Córdoba' } })
@@ -223,7 +226,7 @@ test('publicada, aparece en el feed con su foto y lo justo del vendedor', async 
   assert.equal(listing.price, 15000)
   assert.equal(listing.negotiable, true)
   assert.equal(listing.mine, false)
-  assert.deepEqual(listing.seller, { name: 'Gabriel', province: 'Córdoba', whatsapp: '5493516710050' })
+  assert.deepEqual(listing.seller, { id: await idOf(BOSS), name: 'Gabriel', province: 'Córdoba', whatsapp: '5493516710050' })
   assert.equal(listing.photos.length, 1)
   assert.match(listing.photos[0].url, /^https:\/\/fotos\.test\/p\/\d+\/[0-9a-f]{16}\.jpg$/)
   assert.ok(!('account' in listing.seller), 'el mail del vendedor no viaja en el feed')
@@ -658,7 +661,7 @@ test('SIN SESIÓN SE PUEDE MIRAR: el feed público trae lo publicado, sin el Wha
   assert.equal(listing.price, CARD.price)
   assert.equal(listing.mine, false)
   assert.match(listing.photos[0].url, /^https:\/\/fotos\.test\/p\/\d+\/[0-9a-f]{16}\.jpg$/)
-  assert.deepEqual(listing.seller, { name: 'Gabriel', province: 'Córdoba' }, 'el nombre de pila y la provincia, y nada más')
+  assert.deepEqual(listing.seller, { id: await idOf(BOSS), name: 'Gabriel', province: 'Córdoba' }, 'su número, el nombre de pila y la provincia, y nada más')
   assert.ok(!PRIVATE.test(r.body), 'ni el WhatsApp, ni la cuenta, ni el apellido, en ningún lugar de la respuesta')
 
   /* Mande lo que mande quien pregunta, la respuesta es la misma: con el token del dueño no
@@ -699,7 +702,7 @@ test('una publicación sin sesión: la publicada se ve sin el WhatsApp, y todo l
   const { listing } = r.json()
   assert.equal(listing.id, id)
   assert.equal(listing.mine, false)
-  assert.deepEqual(listing.seller, { name: 'Gabriel', province: 'Córdoba' })
+  assert.deepEqual(listing.seller, { id: await idOf(BOSS), name: 'Gabriel', province: 'Córdoba' })
   assert.ok(!PRIVATE.test(r.body))
   /* Por esta puerta el dueño y el admin son uno más: ni su borrador, ni la cuenta de quien publica. */
   assert.deepEqual((await one(id, auth(boss))).json(), r.json())
@@ -727,4 +730,85 @@ test('una publicación sin sesión: la publicada se ve sin el WhatsApp, y todo l
   await gone(hers, 'una en revisión, ni para el admin por esta puerta', auth(boss))
   assert.equal(await findPublicListing(pool, null, hers), null)
   assert.deepEqual(await listPublicListings(pool, null), [])
+})
+
+// ------------------------------------------------------------ el catálogo de un vendedor
+
+/* Angel: «me gustaría que cada vendedor tenga su propio compartir catálogo». Es el feed con un
+   filtro más. Lo que se prueba es lo que NO puede pasar: que traiga lo de otro, que destape lo
+   que no está publicado, que un número mal escrito muestre el Mercado entero como si fuera de
+   alguien, y que de una cuenta sin nada a la vista se pueda saber algo. */
+test('EL CATÁLOGO DE UN VENDEDOR: lo suyo que está a la vista, y nada de nadie más', async () => {
+  const boss = await register(BOSS)
+  const jefa = await register(JEFA)
+  await withProfile(boss)
+  await app.inject({ method: 'PUT', url: '/api/profile', headers: auth(jefa),
+    payload: { firstName: 'Lucía', middleName: '', lastName: 'Paz', whatsapp: '+54 9 11 5555-1234', province: 'Buenos Aires' } })
+  const card = await live(boss, CARD)
+  const lot = await live(boss, LOT)
+  await create(boss, { ...LOT, title: 'Un borrador que nadie ve' })
+  const hers = await live(jefa, { kind: 'sealed', title: 'Caja cerrada de Leyenda', price: 90000, collection: 'leyenda' })
+  const [bossId, jefaId] = [await idOf(BOSS), await idOf(JEFA)]
+
+  /* Sin sesión: lo publicado de ESA cuenta, con su número en cada publicación y sin el WhatsApp. */
+  const r = await publicFeed(`?seller=${bossId}`)
+  const { listings } = r.json()
+  assert.deepEqual(listings.map((l) => l.id).sort(), [card, lot].sort(), 'sus dos publicadas: ni su borrador, ni la de la otra cuenta')
+  for (const l of listings) assert.deepEqual(l.seller, { id: bossId, name: 'Gabriel', province: 'Córdoba' })
+  assert.ok(!PRIVATE.test(r.body) && !/Lucía|Buenos Aires|Caja cerrada/.test(r.body))
+  assert.deepEqual((await publicFeed(`?seller=${jefaId}`)).json().listings.map((l) => l.id), [hers])
+
+  /* Con sesión es lo mismo, con el WhatsApp (que es lo que hace que entrar sirva). */
+  const withSession = await feed(jefa, `?seller=${bossId}`)
+  assert.deepEqual(withSession.map((l) => l.id).sort(), [card, lot].sort())
+  assert.equal(withSession[0].seller.whatsapp, '5493516710050')
+  assert.equal(withSession[0].mine, false)
+
+  /* Se combina con los otros dos filtros. */
+  assert.deepEqual((await publicFeed(`?seller=${bossId}&kind=lot`)).json().listings.map((l) => l.id), [lot])
+  assert.deepEqual((await publicFeed(`?seller=${bossId}&collection=leyenda&kind=lot`)).json().listings, [])
+
+  /* «Las mías» las dice el token: pedir las de otro con `mine` no las trae. */
+  const mine = await feed(jefa, `?mine=1&seller=${bossId}`)
+  assert.deepEqual(mine.map((l) => l.id), [hers])
+})
+
+test('el catálogo de quien no tiene nada a la vista viene vacío: no se puede saber ni cómo se llama', async () => {
+  const boss = await register(BOSS)
+  const ana = await register(ANA)
+  await withProfile(boss)
+  await withProfile(ana)
+  await live(boss)
+  /* Ana tiene un borrador y una en revisión: nada publicado. */
+  await create(ana, LOT)
+  const waiting = (await create(ana)).json().id
+  await upload(ana, waiting)
+  await publish(ana, waiting)
+  const anaId = await idOf(ANA)
+  for (const headers of [{}, auth(boss), auth(ana)]) {
+    const r = await publicFeed(`?seller=${anaId}`, headers)
+    assert.deepEqual(r.json(), { listings: [] })
+  }
+  assert.deepEqual(await feed(boss, `?seller=${anaId}`), [], 'tampoco con sesión, ni siendo admin')
+  /* Una cuenta que no existe contesta igual que una sin publicaciones. */
+  assert.deepEqual((await publicFeed('?seller=999999')).json(), { listings: [] })
+  /* Vencida o pausada, deja de estar. */
+  const bossId = await idOf(BOSS)
+  assert.equal((await publicFeed(`?seller=${bossId}`)).json().listings.length, 1)
+  await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE WHERE usuario_id = ?', [bossId])
+  assert.deepEqual((await publicFeed(`?seller=${bossId}`)).json().listings, [])
+})
+
+test('un vendedor mal escrito NO muestra el Mercado entero: viene vacío', async () => {
+  const boss = await register(BOSS)
+  await withProfile(boss)
+  await live(boss)
+  assert.equal((await publicFeed()).json().listings.length, 1, 'sin filtro, el feed de siempre')
+  for (const bad of ['abc', '0', '-1', '1.5', '12abc', '1%20OR%201=1', '12345678901', '1&seller=2'])
+    assert.deepEqual((await publicFeed(`?seller=${bad}`)).json().listings, [], bad)
+  for (const bad of ['abc', '0', '1%20OR%201=1'])
+    assert.deepEqual(await feed(boss, `?seller=${bad}`), [], `con sesión: ${bad}`)
+  /* Vacío es no haberlo pedido: el feed entero. */
+  assert.equal((await publicFeed('?seller=')).json().listings.length, 1)
+  assert.deepEqual(await listPublicListings(pool, null, { seller: 'abc' }), [])
 })
