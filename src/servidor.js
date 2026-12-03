@@ -14,7 +14,8 @@ import { validateProfile, readProfile, saveProfile } from './profile.js'
 import { validateNotice, noticeFor, markNoticeSeen, publishNotice, repeatNotice, turnOffNotice, listNotices } from './notices.js'
 import {
   validateListing, createListing, addPhoto, removePhoto, publishListing, setListingStatus, deleteListing,
-  listListings, listPendingListings, moderateListing, findListing, shareOf, countPending, PHOTO_MAX_BYTES,
+  listListings, listPendingListings, moderateListing, findListing, listPublicListings, findPublicListing,
+  shareOf, countPending, PHOTO_MAX_BYTES,
 } from './market.js'
 import { createPhotoStore, readPhotoConfig } from './photos.js'
 import { readCollection, saveCard, saveCards, replaceCollection, validateCard, validateBatch, validateReplacement, isValidCardKey } from './collection.js'
@@ -49,7 +50,10 @@ const isAdmin = (username) => ADMINS.includes(String(username).toLowerCase())
    DESDE EL 2026-12-02 ESTÁ ABIERTO A TODOS, en beta (Angel: «ponele el cartelito de Beta al
    mercado y lanzalo»). Mientras estuvo en construcción esto era `isAdmin(username)`: para
    volver a cerrarlo, es reponer eso y nada más. Lo que sigue siendo sólo del admin es la
-   revisión (`/api/admin/market/…`): las publicaciones de los demás salen a revisión. */
+   revisión (`/api/admin/market/…`): las publicaciones de los demás salen a revisión.
+
+   Las dos lecturas públicas (`/api/market/public/…`) preguntan lo mismo con `null` en lugar
+   de una cuenta: con el Mercado cerrado a los admins, `isAdmin(null)` da falso y se cierran solas. */
 const canUseMarket = () => true
 
 /* `photoStore` es dónde se guardan las fotos del Mercado (photos.js). Sale del entorno, y
@@ -535,6 +539,24 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
     const result = await deleteListing(pool, photoStore, request.params.id, { userId: request.user.id, admin })
     if (!result.error && admin) request.log.info({ by: request.user.usuario, listing: request.params.id }, 'publicación borrada')
     return sendResult(reply, result, { ok: true })
+  })
+
+  /* MIRAR SIN SESIÓN (2026-12-02). Públicas: el feed y una publicación por su número, para
+     quien todavía no tiene cuenta —o abrió un enlace compartido en un navegador donde no
+     entró—. Sólo lo publicado y vigente, y SIN el WhatsApp del vendedor (el porqué, en
+     `listPublicListings`): contactar, publicar y manejar las propias siguen pidiendo sesión,
+     arriba. Pasan por `canUseMarket` como todas —si el Mercado se cierra, esto se cierra con
+     él— y `mine` ni se lee: mande lo que mande quien pregunta, la respuesta es la misma. */
+  app.get('/api/market/public/listings', async (request, reply) => {
+    if (!canUseMarket(null)) return reply.callNotFound()
+    const { collection, kind } = request.query ?? {}
+    return { listings: await listPublicListings(pool, photoStore, { collection, kind }) }
+  })
+
+  app.get('/api/market/public/listings/:id', async (request, reply) => {
+    if (!canUseMarket(null)) return reply.callNotFound()
+    const listing = await findPublicListing(pool, photoStore, request.params.id)
+    return listing ? { listing } : reply.callNotFound()
   })
 
   /* LA VISTA PREVIA AL COMPARTIR. Pública y sin sesión: la pide la función de Pages que arma

@@ -278,7 +278,7 @@ const LISTING_COLUMNS = `l.id, l.usuario_id, l.kind, l.title, l.description, l.p
   (l.expires IS NOT NULL AND l.expires <= NOW()) expired,
   u.usuario, u.first_name, u.province, u.whatsapp`
 
-async function withPhotos(pool, store, rows, viewerId, { showAccount = false } = {}) {
+async function withPhotos(pool, store, rows, viewerId, { showAccount = false, contact = true } = {}) {
   if (!rows.length) return []
   const [photos] = await pool.query(
     'SELECT id, listing_id, object_key FROM listing_photo WHERE listing_id IN (?) ORDER BY id', [rows.map((r) => r.id)]
@@ -299,15 +299,21 @@ async function withPhotos(pool, store, rows, viewerId, { showAccount = false } =
     published: r.published,
     mine: r.usuario_id === viewerId,
     /* Del vendedor viaja lo justo para contactarlo: cómo se llama, de dónde es y su
-       WhatsApp. El mail —la cuenta— sólo se le muestra al admin, que la necesita para moderar. */
-    seller: { name: r.first_name, province: r.province, whatsapp: r.whatsapp, ...(showAccount ? { account: r.usuario } : {}) },
+       WhatsApp. El mail —la cuenta— sólo se le muestra al admin, que la necesita para moderar.
+       Y a quien mira SIN SESIÓN (`contact: false`) el WhatsApp no le viaja: ver `listPublicListings`. */
+    seller: {
+      name: r.first_name,
+      province: r.province,
+      ...(contact ? { whatsapp: r.whatsapp } : {}),
+      ...(showAccount ? { account: r.usuario } : {}),
+    },
     photos: photos.filter((p) => p.listing_id === r.id).map((p) => ({ id: p.id, url: store ? store.urlOf(p.object_key) : null })),
   }))
 }
 
 /* EL FEED: lo aprobado y vigente, lo más nuevo primero. Con `mine`, las de esa cuenta en
    cualquier estado —incluidos los borradores, que nadie más ve—. */
-export async function listListings(pool, store, { viewerId, mine = false, collection = null, kind = null } = {}) {
+export async function listListings(pool, store, { viewerId, mine = false, collection = null, kind = null, contact = true } = {}) {
   const where = mine ? ['l.usuario_id = ?'] : [`l.status = 'approved'`, 'l.expires > NOW()']
   const params = mine ? [viewerId] : []
   if (typeof collection === 'string' && COLLECTION_ID.test(collection)) { where.push('l.collection = ?'); params.push(collection) }
@@ -318,7 +324,7 @@ export async function listListings(pool, store, { viewerId, mine = false, collec
       ORDER BY COALESCE(l.published, l.created) DESC, l.id DESC LIMIT ${FEED_LIMIT}`,
     params
   )
-  return withPhotos(pool, store, rows, viewerId)
+  return withPhotos(pool, store, rows, viewerId, { contact })
 }
 
 /* UNA SOLA, POR SU NÚMERO (2026-12-02). Hace falta desde que las publicaciones se comparten:
@@ -326,7 +332,7 @@ export async function listListings(pool, store, { viewerId, mine = false, collec
    60 más nuevas que trae el feed —o ser propia y estar pausada—. La ve quien podría verla
    por las listas: cualquiera con sesión si está publicada y vigente, su dueño siempre, y el
    admin siempre (con la cuenta de quien publica, que es lo que necesita para moderar). */
-export async function findListing(pool, store, listingId, { viewerId, admin = false }) {
+export async function findListing(pool, store, listingId, { viewerId, admin = false, contact = true }) {
   const id = Number(listingId)
   if (!Number.isInteger(id) || id < 1) return null
   const [rows] = await pool.query(
@@ -334,9 +340,30 @@ export async function findListing(pool, store, listingId, { viewerId, admin = fa
       WHERE l.id = ? AND ((l.status = 'approved' AND l.expires > NOW()) OR l.usuario_id = ? OR ?)`,
     [id, viewerId, admin ? 1 : 0]
   )
-  const [listing] = await withPhotos(pool, store, rows, viewerId, { showAccount: admin })
+  const [listing] = await withPhotos(pool, store, rows, viewerId, { showAccount: admin, contact })
   return listing ?? null
 }
+
+/* MIRAR SIN SESIÓN (2026-12-02, a la noche). Angel: «me gustaría que el market se pueda ver sin
+   iniciar sesión, no te deja hacer nada más que compartir». Quien abría un enlace compartido sin
+   tener cuenta caía en la pantalla de entrada, sin ver la publicación que le habían mandado.
+
+   Son las MISMAS dos lecturas —el feed y una por su número— con dos diferencias, y las dos son
+   el punto:
+     · sólo lo que ya está a la vista: aprobado y vigente. Sin sesión no hay «las mías», ni
+       dueño, ni admin: `viewerId` es null, así que `mine` da siempre falso y la comparación
+       contra el dueño (`usuario_id = NULL`) no es verdad para ninguna fila;
+     · EL WHATSAPP DEL VENDEDOR NO VIAJA. Contactar pide entrar, y no alcanza con esconder el
+       botón en la pantalla: una dirección pública que devuelve teléfonos es una lista para
+       quien quiera juntarlos, con o sin navegador. Del vendedor quedan el nombre de pila y la
+       provincia; el mail, como siempre, nunca.
+   Lo demás es lo que su dueño escribió para que se vea: título, descripción, precio y fotos
+   (que ya eran públicas por su dirección). */
+export const listPublicListings = (pool, store, { collection = null, kind = null } = {}) =>
+  listListings(pool, store, { viewerId: null, collection, kind, contact: false })
+
+export const findPublicListing = (pool, store, listingId) =>
+  findListing(pool, store, listingId, { viewerId: null, contact: false })
 
 /* LO QUE SE VE AL COMPARTIR UNA PUBLICACIÓN (2026-12-02). Angel: «quiero que cuando yo comparta la
    url me use la imagen de portada el preview, al menos en WhatsApp». Quien arma esa vista previa

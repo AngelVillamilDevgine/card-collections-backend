@@ -1,15 +1,16 @@
 // El Mercado: publicaciones con fotos.
 //
-// Lo que más importa: que nadie toque la publicación de otro (el id sale del token), que
-// mientras está en construcción sólo entren los admins, que no se publique sin foto ni sin
-// forma de contacto, que lo que no es una foto no se guarde como foto, y que al feed llegue
-// sólo lo aprobado y vigente.
+// Lo que más importa: que nadie toque la publicación de otro (el id sale del token), que no
+// se publique sin foto ni sin forma de contacto, que lo que no es una foto no se guarde como
+// foto, que al feed llegue sólo lo aprobado y vigente, y que a quien mira SIN SESIÓN no le
+// viaje el WhatsApp de nadie.
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createDbPool, prepareSchema } from '../src/db.js'
 import {
   validateListing, createListing, publishListing, moderateListing, listListings, listPendingListings,
-  addPhoto, storageUsed, uploadsToday, shareOf, STORAGE_LIMIT_BYTES, UPLOADS_PER_ACCOUNT_PER_DAY, UPLOADS_PER_DAY,
+  addPhoto, storageUsed, uploadsToday, shareOf, listPublicListings, findPublicListing,
+  STORAGE_LIMIT_BYTES, UPLOADS_PER_ACCOUNT_PER_DAY, UPLOADS_PER_DAY,
   MAX_PHOTOS, MAX_OPEN_LISTINGS, TITLE_MAX, PRICE_MAX,
 } from '../src/market.js'
 import { sniffImage, createPhotoStore } from '../src/photos.js'
@@ -173,8 +174,12 @@ test('sin sesión no se sube nada: la foto ni se lee', async () => {
   assert.equal(big.statusCode, 401)
   assert.equal(stored.size, 0)
 })
-test('sin sesión no hay mercado', async () => {
+/* Mirar sin sesión va por OTRAS dos rutas (`/api/market/public/…`, al final de este archivo):
+   las de la cuenta siguen pidiéndola, y con ellas «las mías» y el WhatsApp de quien publica. */
+test('sin sesión, las rutas de la cuenta siguen cerradas', async () => {
   assert.equal((await app.inject({ method: 'GET', url: '/api/market/listings' })).statusCode, 401)
+  assert.equal((await app.inject({ method: 'GET', url: '/api/market/listings?mine=1' })).statusCode, 401)
+  assert.equal((await app.inject({ method: 'POST', url: '/api/market/listings', payload: CARD })).statusCode, 401)
 })
 
 // ------------------------------------------------------------ crear, fotos, publicar
@@ -360,6 +365,7 @@ test('la de quien NO es admin sale a revisión, no al feed, y la aprueba o la re
   const pending = (await app.inject({ method: 'GET', url: '/api/admin/market/pending', headers: auth(boss) })).json().listings
   assert.deepEqual(pending.map((l) => l.id), [first, second], 'la que espera hace más, primero')
   assert.equal(pending[0].seller.account, ANA, 'al admin sí le viaja la cuenta: la necesita para moderar')
+  assert.equal(pending[0].seller.whatsapp, '5493516710050', 'y el WhatsApp: revisa la publicación tal como va a salir')
 
   const ok = await app.inject({ method: 'POST', url: `/api/admin/market/listings/${first}/approve`, headers: auth(boss) })
   assert.equal(ok.statusCode, 200)
@@ -606,6 +612,7 @@ test('una publicación por su número: la ve quien la vería en las listas, y na
   assert.equal(open.title, CARD.title)
   assert.equal(open.mine, false)
   assert.equal(open.seller.account, undefined)
+  assert.equal(open.seller.whatsapp, '5493516710050', 'con sesión, el WhatsApp llega: es lo que hace que entrar sirva')
   assert.equal(open.photos.length, 1)
 
   /* Vencida: otra vez sólo su dueña (y el admin). */
@@ -616,4 +623,108 @@ test('una publicación por su número: la ve quien la vería en las listas, y na
   assert.equal((await one(lucas, 999999)).statusCode, 404)
   assert.equal((await one(lucas, 'abc')).statusCode, 404)
   assert.equal((await app.inject({ method: 'GET', url: `/api/market/listings/${id}` })).statusCode, 401, 'sin sesión, nada')
+})
+
+// ------------------------------------------------------------ mirar sin sesión
+
+/* Angel: «me gustaría que el market se pueda ver sin iniciar sesión, no te deja hacer nada más
+   que compartir». Público quiere decir que lo lee cualquiera, también un script: por eso lo que
+   se prueba es QUÉ NO VIAJA —el WhatsApp, la cuenta, lo que no está publicado— y se busca en el
+   cuerpo entero de la respuesta, no sólo en el campo donde uno lo esperaría. */
+const PRIVATE = /549351|ejemplo\.com|Rivarola/
+const publicFeed = async (query = '', headers = {}) => {
+  const r = await app.inject({ method: 'GET', url: `/api/market/public/listings${query}`, headers })
+  assert.equal(r.statusCode, 200, r.body)
+  return r
+}
+
+test('SIN SESIÓN SE PUEDE MIRAR: el feed público trae lo publicado, sin el WhatsApp ni la cuenta de nadie', async () => {
+  const boss = await register(BOSS)
+  await withProfile(boss)
+  const id = await live(boss)
+  await create(boss, LOT) // un borrador
+  const ana = await register(ANA)
+  await withProfile(ana)
+  const hers = (await create(ana, LOT)).json().id
+  await upload(ana, hers)
+  await publish(ana, hers) // en revisión
+
+  const r = await publicFeed()
+  const { listings } = r.json()
+  assert.deepEqual(listings.map((l) => l.id), [id], 'ni el borrador ni la que espera revisión')
+  const [listing] = listings
+  assert.equal(listing.title, CARD.title)
+  assert.equal(listing.description, CARD.description)
+  assert.equal(listing.price, CARD.price)
+  assert.equal(listing.mine, false)
+  assert.match(listing.photos[0].url, /^https:\/\/fotos\.test\/p\/\d+\/[0-9a-f]{16}\.jpg$/)
+  assert.deepEqual(listing.seller, { name: 'Gabriel', province: 'Córdoba' }, 'el nombre de pila y la provincia, y nada más')
+  assert.ok(!PRIVATE.test(r.body), 'ni el WhatsApp, ni la cuenta, ni el apellido, en ningún lugar de la respuesta')
+
+  /* Mande lo que mande quien pregunta, la respuesta es la misma: con el token del dueño no
+     vuelve el WhatsApp ni aparece como suya, y `?mine=1` no destapa su borrador. */
+  const asOwner = await publicFeed('?mine=1', auth(boss))
+  assert.deepEqual(asOwner.json(), r.json())
+  /* Y con sesión, por la ruta de la cuenta, el WhatsApp sigue llegando: es lo que hace que entrar sirva. */
+  assert.equal((await feed(ana))[0].seller.whatsapp, '5493516710050')
+})
+
+test('el feed público filtra igual que el de la cuenta: por colección y por tipo', async () => {
+  const boss = await register(BOSS)
+  await withProfile(boss)
+  await live(boss, CARD)
+  await live(boss, LOT)
+  const titles = async (query) => (await publicFeed(query)).json().listings.map((l) => l.title)
+  assert.equal((await titles('')).length, 2)
+  assert.deepEqual(await titles('?collection=leyenda'), [CARD.title])
+  assert.deepEqual(await titles('?kind=lot'), [LOT.title])
+  assert.deepEqual(await titles('?collection=leyenda&kind=lot'), [])
+})
+
+test('una publicación sin sesión: la publicada se ve sin el WhatsApp, y todo lo demás es el 404 de siempre', async () => {
+  const boss = await register(BOSS)
+  await withProfile(boss)
+  const missing = (await app.inject({ method: 'GET', url: '/api/no-existe' })).json()
+  const one = (which, headers = {}) => app.inject({ method: 'GET', url: `/api/market/public/listings/${which}`, headers })
+  const gone = async (which, why, headers) => {
+    const r = await one(which, headers)
+    assert.equal(r.statusCode, 404, why)
+    assert.deepEqual(r.json(), missing, why)
+  }
+  const draft = (await create(boss)).json().id
+  const id = await live(boss)
+
+  const r = await one(id)
+  assert.equal(r.statusCode, 200, r.body)
+  const { listing } = r.json()
+  assert.equal(listing.id, id)
+  assert.equal(listing.mine, false)
+  assert.deepEqual(listing.seller, { name: 'Gabriel', province: 'Córdoba' })
+  assert.ok(!PRIVATE.test(r.body))
+  /* Por esta puerta el dueño y el admin son uno más: ni su borrador, ni la cuenta de quien publica. */
+  assert.deepEqual((await one(id, auth(boss))).json(), r.json())
+  await gone(draft, 'un borrador, ni para su dueño', auth(boss))
+  await gone(draft, 'un borrador')
+  await gone(999999, 'una que no existe')
+  await gone('abc', 'algo que no es un número')
+
+  const move = (status) => app.inject({ method: 'POST', url: `/api/market/listings/${id}/status`, payload: { status }, headers: auth(boss) })
+  await move('paused')
+  await gone(id, 'una pausada')
+  await move('approved')
+  assert.equal((await one(id)).statusCode, 200)
+  await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE WHERE id = ?', [id])
+  await gone(id, 'una vencida')
+  assert.deepEqual((await publicFeed()).json().listings, [], 'y tampoco está en el feed')
+
+  /* Una en revisión, que es la de cualquiera que no sea admin: ni por la ruta ni por la función. */
+  const ana = await register(ANA)
+  await withProfile(ana)
+  const hers = (await create(ana)).json().id
+  await upload(ana, hers)
+  await publish(ana, hers)
+  await gone(hers, 'una en revisión')
+  await gone(hers, 'una en revisión, ni para el admin por esta puerta', auth(boss))
+  assert.equal(await findPublicListing(pool, null, hers), null)
+  assert.deepEqual(await listPublicListings(pool, null), [])
 })

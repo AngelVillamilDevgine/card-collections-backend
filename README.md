@@ -42,6 +42,8 @@ token, nunca de la URL: no hay forma de pedir la colección de otro.
 | `GET` `POST` | `/api/admin/notices` | los avisos para todos: listar y publicar. `POST …/:id/repeat` lo muestra de nuevo y `POST …/:id/off` lo apaga. Sólo admin |
 | `GET` `POST` | `/api/market/listings` | el feed del Mercado (`?collection=&kind=&mine=1`) y crear un borrador |
 | `GET` | `/api/market/listings/:id` | una sola, por su número: a donde llega quien abre un enlace compartido |
+| `GET` | `/api/market/public/listings` | **sin sesión**: el feed de lo publicado y vigente (`?collection=&kind=`). Del vendedor, el nombre de pila y la provincia; **el WhatsApp no viaja** |
+| `GET` | `/api/market/public/listings/:id` | **sin sesión**: una publicada, por su número, con lo mismo. Lo que no está a la vista, 404 |
 | `GET` | `/api/market/share/:id` | **sin sesión**: título, precio y portada de una publicada, para armar la vista previa al compartirla. Nada del vendedor |
 | `POST` | `/api/market/listings/:id/photos` | una foto, como la imagen pelada (`Content-Type: image/jpeg`). Hasta 4 |
 | `POST` | `/api/market/listings/:id/publish` | de borrador a revisión; la de un admin sale aprobada |
@@ -59,7 +61,15 @@ la colección entera. Cantidad `0` borra la carta y su condición, igual que en 
 (mientras estuvo en construcción era sólo el admin). Una publicación nace como borrador, se
 le suben las fotos de a una y recién ahí se publica: la de un admin sale aprobada y la de
 cualquier otro queda en revisión hasta que un admin la aprueba — cuántas esperan viaja en su
-`/api/yo` (`marketPending`). Las reglas están en `src/market.js`. Las fotos van a un bucket
+`/api/yo` (`marketPending`). Las reglas están en `src/market.js`.
+
+**Mirar no pide cuenta; contactar, sí.** Las dos rutas de `/api/market/public/` devuelven lo
+publicado a cualquiera —es lo que ve quien abre un enlace compartido sin haber entrado— y
+nunca el WhatsApp del vendedor: una dirección pública que devuelve teléfonos es una lista
+para quien quiera juntarlos. Ese dato sale sólo por las rutas con sesión. Pasan por
+`canUseMarket` como las demás: si el Mercado se cierra, se cierran con él.
+
+Las fotos van a un bucket
 de R2 (`src/photos.js`): las credenciales entran por `DBZ_FOTOS_FILE` —un archivo con
 `R2_ENDPOINT`, `R2_BUCKET`, `R2_KEY` y `R2_SECRET`, que en el servidor es el secret
 `dbz_r2_fotos`— y `DBZ_FOTOS_URL` es el dominio público por el que se leen. Sin esas dos
