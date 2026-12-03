@@ -86,7 +86,11 @@ variables todo lo demás anda igual, y subir una foto contesta 503.
 día): 20 publicaciones abiertas por cuenta, 4 fotos de hasta 800 KB por publicación, **40
 subidas por cuenta por día y 3000 entre todas** (contesta 429; se cuentan en `photo_upload`
 y una foto borrada sigue contando, porque la operación en el bucket ya se gastó), y la sesión
-se mira ANTES de leer el cuerpo de una foto. Son constantes en `src/market.js`.
+se mira ANTES de leer el cuerpo de una foto. Son constantes en `src/market.js`. Los dos topes
+**aguantan una ráfaga**: el turno se anota con una sola sentencia (`UPDATE … AND n < tope`) y
+recién después se mira el total, así que mandar cien subidas a la vez no los saltea. Y una
+foto que subió pero no se pudo anotar —la publicación se borró mientras viajaba— se saca del
+bucket: no puede quedar ocupando lugar por fuera del techo.
 **Las fotos tienen un techo.** Cuando lo guardado llega a 8 GB (`STORAGE_LIMIT_BYTES`, en
 `src/market.js`) subir una foto contesta 507: es para no pasarse de los 10 GB que entran gratis
 en el bucket. No se le pregunta al bucket cuánto tiene —el protocolo no tiene esa consulta, y

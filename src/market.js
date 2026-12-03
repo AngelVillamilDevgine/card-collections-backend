@@ -78,18 +78,34 @@ export async function uploadsToday(pool) {
   return Number(n)
 }
 
-/* Anota una subida más de esa cuenta, si todavía le queda cupo a ella y al día. */
+/* Anota una subida más de esa cuenta, si todavía le queda cupo a ella y al día.
+
+   PRIMERO SE ANOTA Y DESPUÉS SE MIRA, y no al revés (2026-12-02, de la revisión de costos). La
+   primera versión leía cuánto iba y, si había lugar, sumaba una: treinta subidas mandadas A LA
+   VEZ leían todas el mismo número y pasaban todas. Medido con un test: con el tope del día en 4,
+   al bucket llegaban 18. O sea que los dos topes —lo único que cuida las operaciones que
+   Cloudflare cobra— se salteaban con un script que no espera la respuesta.
+
+     · POR CUENTA: el `UPDATE … AND n < tope` es UNA sentencia sobre UNA fila, así que la base
+       las pone en fila sola: pasan exactamente las que entran. La que no entra no suma nada.
+     · DEL DÍA: con la propia ya anotada se mira el total; si se pasó, se devuelve y se rechaza.
+       Cada pedido ve por lo menos su propia subida, así que al bucket nunca llegan más que el
+       tope. En una ráfaga justo en el borde pueden rechazarse algunas de más: es el lado
+       inofensivo, y lo que quedó sin usar sigue disponible para el pedido siguiente.
+
+   Las rechazadas NO quedan contadas. Si quedaran, un script podría gastarle el cupo del día a
+   toda la app con pedidos que ni llegan al bucket. */
 async function takeUploadTurn(pool, userId, { perAccount, perDay }) {
-  const [[{ mine }]] = await pool.query(
-    'SELECT COALESCE(SUM(n), 0) mine FROM photo_upload WHERE day = CURRENT_DATE() AND usuario_id = ?', [userId]
+  await pool.query('INSERT IGNORE INTO photo_upload (day, usuario_id, n) VALUES (CURRENT_DATE(), ?, 0)', [userId])
+  const [mine] = await pool.query(
+    'UPDATE photo_upload SET n = n + 1 WHERE day = CURRENT_DATE() AND usuario_id = ? AND n < ?', [userId, perAccount]
   )
-  if (Number(mine) >= perAccount)
+  if (mine.affectedRows !== 1)
     return { error: 'Hoy ya subiste muchas fotos. Mañana podés seguir.', status: 429, code: 'uploads' }
-  if ((await uploadsToday(pool)) >= perDay)
+  if ((await uploadsToday(pool)) > perDay) {
+    await pool.query('UPDATE photo_upload SET n = n - 1 WHERE day = CURRENT_DATE() AND usuario_id = ? AND n > 0', [userId])
     return { error: 'Hoy se subieron demasiadas fotos a la app. Probá de nuevo mañana.', status: 429, code: 'uploads-day' }
-  await pool.query(
-    'INSERT INTO photo_upload (day, usuario_id, n) VALUES (CURRENT_DATE(), ?, 1) ON DUPLICATE KEY UPDATE n = n + 1', [userId]
-  )
+  }
   return {}
 }
 
@@ -194,9 +210,20 @@ export async function addPhoto(pool, store, userId, listingId, buffer, {
      siempre, y nadie adivina la de un borrador recorriendo números. */
   const objectKey = `p/${listing.id}/${crypto.randomBytes(8).toString('hex')}.${image.ext}`
   await store.put(objectKey, buffer, image.type)
-  const [r] = await pool.query(
-    'INSERT INTO listing_photo (listing_id, object_key, bytes) VALUES (?, ?, ?)', [listing.id, objectKey, buffer.length]
-  )
+  /* SI LA FILA NO ENTRA, LA FOTO SE SACA DEL BUCKET. Pasa cuando la publicación se borra
+     mientras la foto viaja: ya no hay de qué colgarla. Sin esto el archivo quedaba arriba para
+     siempre y SIN fila, o sea ocupando lugar que el techo de 8 GB no cuenta — y repitiéndolo a
+     propósito se llenaba el bucket por fuera del techo. */
+  let r
+  try {
+    [r] = await pool.query(
+      'INSERT INTO listing_photo (listing_id, object_key, bytes) VALUES (?, ?, ?)', [listing.id, objectKey, buffer.length]
+    )
+  } catch (error) {
+    await store.remove(objectKey).catch(() => {})
+    if (error?.code === 'ER_NO_REFERENCED_ROW_2') return NOT_FOUND
+    throw error
+  }
   /* Dos subidas a la vez pasan las dos el conteo de arriba. Se cuenta de nuevo con la fila
      ya puesta, y la que sobra se saca: el techo se cumple aunque lleguen juntas. */
   const [[{ after }]] = await pool.query('SELECT COUNT(*) after FROM listing_photo WHERE listing_id = ? AND id <= ?', [listing.id, r.insertId])
@@ -317,7 +344,7 @@ async function withPhotos(pool, store, rows, viewerId, { showAccount = false, co
 
 /* EL FEED: lo aprobado y vigente, lo más nuevo primero. Con `mine`, las de esa cuenta en
    cualquier estado —incluidos los borradores, que nadie más ve—. */
-/* EL CATÁLOGO DE UN VENDEDOR (2026-12-03). Angel: «me gustaría que cada vendedor tenga su propio
+/* EL CATÁLOGO DE UN VENDEDOR (2026-12-02). Angel: «me gustaría que cada vendedor tenga su propio
    compartir catálogo». Es el MISMO feed con un filtro más, `seller`: lo aprobado y vigente de
    esa cuenta, y nada más. No hay una ruta de «perfil del vendedor» a propósito: el nombre y la
    provincia viajan pegados a cada publicación a la vista, así que de una cuenta que no tiene

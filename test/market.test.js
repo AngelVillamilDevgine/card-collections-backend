@@ -544,6 +544,81 @@ test('una foto que igual se iba a rechazar no le gasta el cupo a nadie, y por la
   assert.equal(UPLOADS_PER_DAY, 3000)
 })
 
+/* LOS TOPES TIENEN QUE AGUANTAR UNA RÁFAGA (2026-12-02, de la revisión de costos). Estaban
+   escritos como «leo cuánto va, y si hay lugar anoto una más»: treinta subidas mandadas A LA VEZ
+   leían todas el mismo número y pasaban todas. O sea que el tope del día —lo que cuida las
+   operaciones que se pagan— se salteaba con un script que no espera la respuesta. */
+const countingStore = () => {
+  const store = { puts: 0, ...memoryStore() }
+  const put = store.put
+  store.put = async (...args) => { store.puts++; return put(...args) }
+  return store
+}
+
+test('UNA RÁFAGA NO SALTEA EL TOPE POR CUENTA: treinta subidas a la vez gastan su cupo, no treinta', async () => {
+  const token = await register(BOSS)
+  const userId = await idOf(BOSS)
+  const drafts = []
+  for (let i = 0; i < 10; i++) drafts.push((await create(token, { ...LOT, title: `Lote ${i}` })).json().id)
+  const store = countingStore()
+  const limits = { perAccount: 5, perDay: 1000 }
+  /* Tres por borrador, para que el techo de cuatro fotos por publicación no sea el que frena. */
+  const results = await Promise.all(drafts.flatMap((id) => [1, 2, 3].map(() => addPhoto(pool, store, userId, id, JPEG, limits))))
+  assert.equal(store.puts, 5, 'al bucket llegan cinco, que es el cupo: cada una de más es una operación que se paga')
+  assert.equal(results.filter((r) => r.photo).length, 5)
+  assert.equal(results.filter((r) => r.code === 'uploads').length, 25)
+  assert.equal(await uploadsToday(pool), 5, 'y las rechazadas no quedan anotadas')
+})
+
+test('UNA RÁFAGA TAMPOCO SALTEA EL TOPE DEL DÍA, aunque venga de varias cuentas', async () => {
+  const store = countingStore()
+  const limits = { perAccount: 100, perDay: 4 }
+  const jobs = []
+  for (const user of [BOSS, JEFA, ANA]) {
+    const token = await register(user)
+    const userId = await idOf(user)
+    for (let i = 0; i < 2; i++) {
+      const id = (await create(token, { ...LOT, title: `Lote ${i}` })).json().id
+      for (let k = 0; k < 3; k++) jobs.push(() => addPhoto(pool, store, userId, id, JPEG, limits))
+    }
+  }
+  const results = await Promise.all(jobs.map((job) => job()))
+  assert.ok(store.puts <= 4, `al bucket llegaron ${store.puts}: el tope del día son 4`)
+  assert.equal(results.filter((r) => r.photo).length, store.puts)
+  assert.ok(results.filter((r) => !r.photo).every((r) => r.code === 'uploads-day'))
+  /* Las que se rechazaron no quedan contadas: si quedaran, un script podría gastarle el cupo
+     del día a todos con pedidos que ni llegan al bucket. */
+  assert.equal(await uploadsToday(pool), store.puts)
+  /* Y lo que la ráfaga haya dejado sin usar sigue disponible, de a una, hasta el tope justo. */
+  const bossId = await idOf(BOSS)
+  const again = (await app.inject({ method: 'POST', url: '/api/sesion', payload: { usuario: BOSS, clave: 'kamehameha' }, headers: freshIp() })).json().token
+  /* Dos borradores nuevos: uno para lo que falte y otro para la que ya no entra, así el que
+     frena es el tope del día y no el de cuatro fotos por publicación. */
+  const spare = (await create(again, { ...LOT, title: 'Uno más' })).json().id
+  const last = (await create(again, { ...LOT, title: 'El último' })).json().id
+  for (let i = store.puts; i < 4; i++) assert.ok((await addPhoto(pool, store, bossId, spare, JPEG, limits)).photo, `la ${i + 1} del día entra`)
+  assert.equal((await addPhoto(pool, store, bossId, last, JPEG, limits)).code, 'uploads-day')
+  assert.equal(store.puts, 4)
+  assert.equal(await uploadsToday(pool), 4)
+})
+
+/* UNA FOTO QUE SUBIÓ Y NO SE PUDO ANOTAR NO PUEDE QUEDAR EN EL BUCKET. Si la publicación se
+   borra justo mientras la foto viaja, la fila no entra (ya no hay de qué colgarla) y el archivo
+   quedaba arriba para siempre, sin fila: ocupando lugar que el techo de 8 GB no cuenta. */
+test('si la publicación desaparece mientras la foto sube, la foto no queda suelta en el bucket', async () => {
+  const token = await register(BOSS)
+  const userId = await idOf(BOSS)
+  const id = (await create(token)).json().id
+  const store = countingStore()
+  const put = store.put
+  /* El bucket tarda, y en el medio la publicación se borra (otra pestaña, otro pedido). */
+  store.put = async (...args) => { await put(...args); await pool.query('DELETE FROM listing WHERE id = ?', [id]) }
+  const result = await addPhoto(pool, store, userId, id, JPEG)
+  assert.equal(result.status, 404, JSON.stringify(result))
+  assert.equal(stored.size, 0, 'el archivo se sacó del bucket')
+  assert.equal(await storageUsed(pool), 0)
+})
+
 /* LO QUE SE VE AL COMPARTIR: público, sin sesión, y sólo de lo que ya está publicado. */
 test('compartir: de una publicada viajan el título, el precio y la portada, y NADA del vendedor', async () => {
   const boss = await register(BOSS)
