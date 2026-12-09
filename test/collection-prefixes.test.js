@@ -87,6 +87,31 @@ test('tiene techo, porque la llave la arma el cliente', () => {
   assert.ok(parseCollections(JSON.stringify(atLimit)), '200 justos sí entran')
 })
 
+/* LO QUE SE MARCA PERO NO CUENTA: los manuales de Cromeros, las únicas de Leyenda, las limitadas
+   de Daima. Angel, 2026-12-09: «si alguien tiene toda la numeración tiene 100%, las únicas de
+   leyenda son aparte, y no suman al porcentaje». Cuáles son lo dice el front, en `aparte`. */
+test('`aparte` marca qué expansiones no cuentan, sin sacarlas de su colección', () => {
+  const cols = JSON.stringify({ cromeros: ['exp-1', 'manuales'], leyenda: ['ley-6', 'ley-unicas'] })
+  const r = parseCollections(cols, JSON.stringify(['manuales', 'ley-unicas']))
+  assert.deepEqual(r.map((c) => c.uncountedIds), [['manuales'], ['ley-unicas']])
+  assert.deepEqual(r[1].expansionIds, ['ley-6', 'ley-unicas'], 'siguen siendo de la colección: no son huérfanas')
+  assert.equal(collectionOf('ley-unicas-dor', r), 'leyenda')
+  /* Sin `aparte` —un front de antes— todo cuenta, como siempre. */
+  for (const none of [undefined, null, '', '[]']) {
+    assert.deepEqual(parseCollections(cols, none).map((c) => c.uncountedIds), [[], []], JSON.stringify(none))
+  }
+})
+
+test('un `aparte` con forma rara rechaza TODO, no se ignora', () => {
+  /* Ignorarlo dejaría el numerador con las que no cuentan y el denominador sin ellas: un
+     porcentaje apenas corrido, que se lee como bueno. Sin partir se ve que algo anda mal. */
+  const cols = JSON.stringify({ leyenda: ['ley-6', 'ley-unicas'] })
+  for (const invalid of ['no es json', '{}', '"ley-unicas"', '[1]', '[null]', '["otra-cosa"]',
+                         '["ley-unicas","x\';DROP TABLE carta;--"]', '["LEY-UNICAS"]', ['ley-unicas']]) {
+    assert.equal(parseCollections(cols, invalid), null, `${JSON.stringify(invalid)} tendría que dar null`)
+  }
+})
+
 /* LO QUE COSTÓ DOS VUELTAS, medido contra producción las dos veces.
    La parte de la clave anterior a los dos puntos es el id de la expansión —`ley-6`— o ese
    id con el sufijo de una variante —`ley-6-dor`—. Comparando por igualdad, las once filas

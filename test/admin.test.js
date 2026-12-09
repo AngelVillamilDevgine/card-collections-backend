@@ -271,6 +271,50 @@ test('el panel cuenta HUECOS y no filas: una carta en tres fondos es un hueco', 
     'si esto no se cumple es que se están contando filas otra vez')
 })
 
+/* LO QUE SE MARCA PERO NO CUENTA TAMPOCO SUMA EN EL PANEL. Angel, 2026-12-09: «si alguien tiene
+   toda la numeración tiene 100%, las únicas de leyenda son aparte, y no suman al porcentaje».
+   La app ya lo hacía; el panel seguía contando las únicas (y los manuales) como un hueco más,
+   así que el mismo álbum daba dos porcentajes. Las filas siguen siendo de la colección —si no,
+   el panel las anunciaría como «de un catálogo viejo»— pero no entran en `huecos`. */
+test('lo que va «aparte» sigue siendo de la colección pero no suma huecos', async () => {
+  const adminToken = await register(ADMIN)
+  const markCard = (cardKey) =>
+    app.inject({ method: 'PUT', url: `/api/cartas/${cardKey}`, headers: auth(adminToken), payload: { cantidad: 1 } })
+
+  await markCard('ley-6:824')          // una de la numeración
+  await markCard('ley-unicas-dor:1')   // una única, en dorado
+  await markCard('ley-unicas-pla:1')   // la misma, en plata
+  await markCard('ley-unicas:2')       // otra única, en su casillero base
+  await markCard('exp-1:5')            // Cromeros: una carta
+  await markCard('manuales:3')         // y un manual
+
+  const cols = encodeURIComponent(JSON.stringify({ cromeros: ['exp-1', 'manuales'], leyenda: ['ley-6', 'ley-unicas'] }))
+  const summary = async (extra = '') => {
+    const r = await app.inject({ method: 'GET', url: `/api/admin/resumen?cols=${cols}${extra}`, headers: auth(adminToken) })
+    assert.equal(r.statusCode, 200, r.body)
+    return r.json()
+  }
+  const apart = encodeURIComponent(JSON.stringify(['manuales', 'ley-unicas']))
+  const d = await summary(`&aparte=${apart}`)
+  const own = d.gente.find((g) => g.usuario === ADMIN).porColeccion
+  assert.equal(own.leyenda.cartas, 4, 'las cuatro filas siguen siendo de Leyenda')
+  assert.equal(own.leyenda.huecos, 1, 'pero el único hueco que cuenta es la 824')
+  assert.equal(own.cromeros.cartas, 2)
+  assert.equal(own.cromeros.huecos, 1, 'el manual no suma')
+  assert.equal(d.porColeccion.find((c) => c.col === 'leyenda').huecos, 1, 'y el total dice lo mismo')
+  assert.equal(d.porColeccion.find((c) => c.col === 'leyenda').cartas, 4)
+  assert.equal(d.porColeccion.find((c) => c.col === 'cromeros').huecos, 1)
+
+  /* Un front de antes no manda `aparte`: todo cuenta, como hasta hoy. */
+  const before = (await summary()).gente.find((g) => g.usuario === ADMIN).porColeccion
+  assert.equal(before.leyenda.huecos, 3, 'la 824 y las dos únicas')
+  assert.equal(before.cromeros.huecos, 2)
+
+  /* Y un `aparte` que no se entiende no parte nada, que se nota, en vez de contar a medias. */
+  const broken = await summary('&aparte=' + encodeURIComponent('["no-declarada"]'))
+  assert.equal(broken.porColeccion, null)
+})
+
 /* #81. `volvieron` es EL número del panel: la pregunta no es cuánta gente entra sino
    cuánta vuelve. Es además el que ya estuvo mal una vez —se contaba con `sesion`, que
    dura 30 días, y el que entraba una vez y usaba la app todos los días figuraba como

@@ -616,9 +616,10 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
     /* 404 y no 403 — y el MISMO 404 que una dirección inexistente (`callNotFound`): con un
        cuerpo propio, «No existe.» contra «Esa dirección no existe.», se distinguía igual. */
     if (!isAdmin(request.user.usuario)) return reply.callNotFound()
-    /* El front manda qué prefijos son de cada colección. Si no manda nada —o manda
-       cualquier cosa— el panel contesta igual, sin partir por colección. */
-    return buildAdminSummary(pool, parseCollections(request.query?.cols))
+    /* El front manda qué prefijos son de cada colección y cuáles de ésos se marcan pero no
+       cuentan (`aparte`). Si no manda nada —o manda cualquier cosa— el panel contesta igual,
+       sin partir por colección. */
+    return buildAdminSummary(pool, parseCollections(request.query?.cols, request.query?.aparte))
   })
 
   /* --- Colección ------------------------------------------------------------- */

@@ -111,12 +111,21 @@ export async function readHealth(pool) {
  * que se construye es la cantidad de signos de pregunta.
  *
  * Si no viene, o viene mal, se devuelve `null` y el panel sigue andando sin partir nada:
- * un front viejo contra un back nuevo tiene que seguir funcionando. */
+ * un front viejo contra un back nuevo tiene que seguir funcionando.
+ *
+ * Y LO QUE SE MARCA PERO NO CUENTA también lo dice el front, en `aparte`: los manuales de
+ * Cromeros, las únicas de Leyenda, las limitadas de Daima. Angel, 2026-12-09: «si alguien tiene
+ * toda la numeración tiene 100%, las únicas de leyenda son aparte, y no suman al porcentaje».
+ * Esas expansiones siguen siendo DE la colección —si no, sus filas saldrían como «de un catálogo
+ * viejo»— pero no suman `huecos`, que es lo que el panel divide. Sin `aparte` (un front de
+ * antes) todo cuenta, como siempre. Con un `aparte` que no se entiende se rechaza TODO: el
+ * numerador con las que no cuentan y el denominador sin ellas da un porcentaje apenas corrido,
+ * que se lee como bueno. */
 const EXPANSION_ID_PATTERN = /^[a-z0-9-]{1,34}$/
 const MAX_COLLECTIONS = 10
 const MAX_EXPANSION_IDS = 200
 
-export function parseCollections(text) {
+export function parseCollections(text, apartText) {
   if (!text) return null
   let raw
   try { raw = JSON.parse(text) } catch { return null }
@@ -130,7 +139,23 @@ export function parseCollections(text) {
     result.push({ id, expansionIds })
   }
   if (!result.length || result.length > MAX_COLLECTIONS || expansionIdCount > MAX_EXPANSION_IDS) return null
+  const apart = parseApart(apartText, result)
+  if (!apart) return null
+  for (const c of result) c.uncountedIds = c.expansionIds.filter((p) => apart.has(p))
   return result
+}
+
+/* Una lista de ids de expansión, y sólo de las que el mismo pedido declaró: así no hace falta
+   validar su forma de nuevo ni ponerle otro techo. Vacío o ausente es «todo cuenta». */
+function parseApart(text, collections) {
+  if (text === undefined || text === null || text === '') return new Set()
+  if (typeof text !== 'string') return null
+  let raw
+  try { raw = JSON.parse(text) } catch { return null }
+  if (!Array.isArray(raw)) return null
+  const declared = new Set(collections.flatMap((c) => c.expansionIds))
+  if (!raw.every((p) => typeof p === 'string' && declared.has(p))) return null
+  return new Set(raw)
 }
 
 /* DE QUÉ COLECCIÓN ES UN TRAMO, Y POR QUÉ NO ALCANZA CON COMPARARLO ENTERO.
@@ -176,6 +201,9 @@ async function countByUserAndCollection(pool, collections) {
             COUNT(*) cartas, COALESCE(SUM(cantidad - 1), 0) repetidas
        FROM carta GROUP BY usuario_id, keyPrefix`
   )
+  /* Las expansiones que se marcan pero no cuentan: sus filas entran en `cartas` y en
+     `repetidas`, que son de la colección, y NO en `huecos`. */
+  const uncounted = new Set(collections.flatMap((c) => c.uncountedIds ?? []))
   const rows = rawRows.map((f) => {
     const m = matchExpansion(f.keyPrefix, collections)
     return { ...f, col: m?.col ?? '', expansionId: m?.expansionId ?? '' }
@@ -201,7 +229,7 @@ async function countByUserAndCollection(pool, collections) {
 
          Acá cada fila de un tramo BASE es un hueco, uno a uno. Las de variante se suman
          aparte, más abajo, porque hay que mirar si el hueco ya estaba contado. */
-      huecos: previous.huecos + (f.expansionId === f.keyPrefix ? Number(f.cartas) : 0),
+      huecos: previous.huecos + (f.expansionId === f.keyPrefix && !uncounted.has(f.expansionId) ? Number(f.cartas) : 0),
     }
   }
 
@@ -227,7 +255,7 @@ async function countByUserAndCollection(pool, collections) {
     const colonIndex = f.clave.lastIndexOf(':')
     if (colonIndex < 0) continue
     const m = matchExpansion(f.clave.slice(0, colonIndex), collections)
-    if (!m) continue
+    if (!m || uncounted.has(m.expansionId)) continue
     const slot = `${m.expansionId}:${f.clave.slice(colonIndex + 1)}`
     if (!variantSlotsByUser.has(f.usuario_id)) variantSlotsByUser.set(f.usuario_id, new Map())
     const userSlots = variantSlotsByUser.get(f.usuario_id)
