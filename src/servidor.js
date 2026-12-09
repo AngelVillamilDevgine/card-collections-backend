@@ -402,6 +402,12 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
       usuario: request.user.usuario,
       admin,
       mustChange: Number(request.user.must_change) === 1,
+      /* EL NOMBRE, si lo cargó en «Mi perfil» (2026-12-09). Angel: «cuando despliego el chip,
+         si tengo nombre cargado debería aparecer ahí». Van el nombre y el apellido, que es lo
+         que muestra el desplegable de la cuenta, y nada más del perfil: el WhatsApp y la
+         provincia no tienen por qué viajar en cada arranque. Sin cargar, el campo no viene. */
+      ...(request.user.first_name ? { firstName: request.user.first_name } : {}),
+      ...(request.user.last_name ? { lastName: request.user.last_name } : {}),
       /* SI ESTA CUENTA PUEDE USAR EL MERCADO. Desde el 2026-12-02, todas (está en beta). Lo
          decide el servidor y no el front: mientras estuvo en construcción era sólo el admin,
          y abrirlo fue cambiar `canUseMarket`, sin tocar el front. */

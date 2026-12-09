@@ -110,8 +110,10 @@ export async function resetPassword(pool, userId) {
 
 export async function findUserByToken(pool, token) {
   if (!token) return null
+  /* El nombre y el apellido van para `/api/yo`: la barra de arriba los muestra en el
+     desplegable de la cuenta. Salen de la misma fila que ya se lee, sin otra consulta. */
   const [rows] = await pool.query(
-    `SELECT u.id, u.usuario, u.must_change
+    `SELECT u.id, u.usuario, u.must_change, u.first_name, u.last_name
        FROM sesion s JOIN usuario u ON u.id = s.usuario_id
       WHERE s.hash = ? AND s.vence > NOW()`,
     [hashToken(token)]

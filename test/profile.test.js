@@ -188,6 +188,37 @@ test('guardar y volver a leer', async () => {
   assert.deepEqual(get.json(), { usuario: ANA, ...STORED })
 })
 
+/* EL NOMBRE VIAJA EN `/api/yo` (2026-12-09). Angel, mirando el desplegable de la cuenta de la
+   barra de arriba: «cuando despliego el chip, si tengo nombre cargado debería aparecer ahí».
+   La app arma la cuenta con `/api/yo` al abrir, y pedir el perfil entero para dos palabras
+   sería un viaje más en cada arranque. Van el nombre y el apellido, y NADA MÁS del perfil:
+   el WhatsApp y la provincia no tienen por qué viajar en cada carga. */
+test('/api/yo trae el nombre y el apellido del perfil, sólo si están cargados, y nada más de él', async () => {
+  const me = async (token) => (await app.inject({ method: 'GET', url: '/api/yo', headers: auth(token) })).json()
+  const ana = await register(ANA)
+  const empty = await me(ana)
+  assert.equal('firstName' in empty, false)
+  assert.equal('lastName' in empty, false)
+
+  await app.inject({ method: 'PUT', url: '/api/profile', headers: auth(ana), payload: FULL })
+  const full = await me(ana)
+  assert.equal(full.firstName, 'Gabriel')
+  assert.equal(full.lastName, 'Rivarola')
+  for (const k of ['middleName', 'whatsapp', 'province']) assert.equal(k in full, false, k)
+  assert.equal(JSON.stringify(full).includes(STORED.whatsapp), false)
+
+  /* Con el nombre solo, el apellido no viene (ni como null ni vacío). */
+  await app.inject({ method: 'PUT', url: '/api/profile', headers: auth(ana), payload: { firstName: 'Ana' } })
+  const onlyFirst = await me(ana)
+  assert.equal(onlyFirst.firstName, 'Ana')
+  assert.equal('lastName' in onlyFirst, false)
+
+  /* Y el de otro no aparece en la cuenta de uno. */
+  const beto = await me(await register(BETO))
+  assert.equal(beto.usuario, BETO)
+  assert.equal('firstName' in beto, false)
+})
+
 test('un dato inválido no guarda NADA, ni los campos buenos', async () => {
   const token = await register(ANA)
   const r = await app.inject({ method: 'PUT', url: '/api/profile', headers: auth(token), payload: { ...FULL, whatsapp: 'no tengo' } })
