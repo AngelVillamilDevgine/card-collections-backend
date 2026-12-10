@@ -14,6 +14,9 @@
  *   draft ──publicar──> pending ──aprobar──> approved <──> paused
  *                          └────rechazar──> rejected        └──> sold
  *
+ * UNA VENDIDA SIGUE A LA VISTA (2026-12-10): no sale del feed ni deja de abrirse su enlace; lo
+ * que cambia es que viaja con `status: 'sold'`, y el front le pone el cartel. Ver `ON_VIEW`.
+ *
  * EL CONTACTO ES EL WHATSAPP DEL PERFIL, y por eso publicar exige tenerlo cargado junto con
  * la provincia. El perfil promete que esos datos «los ve sólo el administrador»: el front
  * tiene que avisar, al publicar, que en una publicación se van a ver.
@@ -37,6 +40,21 @@ export const LISTING_DAYS = 30
    pausadas). Sin techo, una sola cuenta llena el feed y el bucket. */
 export const MAX_OPEN_LISTINGS = 20
 const FEED_LIMIT = 60
+
+/* QUÉ ESTÁ «A LA VISTA» DE CUALQUIERA: lo aprobado y vigente y, desde el 2026-12-10, LO VENDIDO.
+   Angel: «cuando marco algo como vendido no quiero que deje de mostrarse, sólo que se agregue
+   un chip que diga vendido sobre la miniatura». Hasta ese día una vendida salía del feed como
+   una pausada, y con pocas publicaciones cada venta dejaba el Mercado más vacío.
+
+   UNA VENDIDA NO VENCE: el plazo de 30 días es de lo que está en venta. Sigue a la vista hasta
+   que su dueño la borre. Vale también para una que estaba pausada o vencida cuando se la dio por
+   vendida: vuelve a verse, con su cartel.
+
+   Está UNA vez y la usan las tres lecturas —el feed (con y sin sesión, y el catálogo de un
+   vendedor), una publicación por su número y la tarjeta de compartir—: con tres copias, una
+   vendida podría estar en la lista y que su enlace conteste que no existe. Espera que la tabla
+   se llame `l`. */
+const ON_VIEW = `((l.status = 'approved' AND l.expires > NOW()) OR l.status = 'sold')`
 
 /* EL TECHO DEL BUCKET (2026-12-02). Lo pidió Angel: «que cuando la capa gratuita del bucket se
    vaya a colmar vos cortes las subidas». La capa gratuita de R2 son 10 GB por mes; con esto
@@ -270,7 +288,9 @@ export async function publishListing(pool, userId, listingId, { autoApprove = fa
 }
 
 /* Lo que el dueño puede hacer con una que ya salió: pausarla, retomarla, darla por vendida.
-   Retomar también le renueva el plazo, que es la forma de «renovar» una vencida. */
+   Retomar también le renueva el plazo, que es la forma de «renovar» una vencida.
+   Vendida no tiene vuelta: no se retoma ni se pausa. Sigue a la vista (`ON_VIEW`) hasta que
+   se la borre. */
 const OWNER_MOVES = { paused: ['approved'], approved: ['paused'], sold: ['approved', 'paused'] }
 
 export async function setListingStatus(pool, userId, listingId, next) {
@@ -342,8 +362,10 @@ async function withPhotos(pool, store, rows, viewerId, { showAccount = false, co
   }))
 }
 
-/* EL FEED: lo aprobado y vigente, lo más nuevo primero. Con `mine`, las de esa cuenta en
-   cualquier estado —incluidos los borradores, que nadie más ve—. */
+/* EL FEED: lo que está a la vista (`ON_VIEW`: aprobado y vigente, o vendido), lo más nuevo
+   primero. Con `mine`, las de esa cuenta en cualquier estado —incluidos los borradores, que
+   nadie más ve—. Las vendidas van en su lugar por fecha, no al fondo: lo pedido fue que no
+   dejaran de mostrarse, con su cartel. */
 /* EL CATÁLOGO DE UN VENDEDOR (2026-12-02). Angel: «me gustaría que cada vendedor tenga su propio
    compartir catálogo». Es el MISMO feed con un filtro más, `seller`: lo aprobado y vigente de
    esa cuenta, y nada más. No hay una ruta de «perfil del vendedor» a propósito: el nombre y la
@@ -353,7 +375,7 @@ async function withPhotos(pool, store, rows, viewerId, { showAccount = false, co
    la pantalla mostraría el Mercado completo diciendo que es de un vendedor. Con `mine` no se
    mira: «las mías» ya son de una sola cuenta, y la dice el token. */
 export async function listListings(pool, store, { viewerId, mine = false, collection = null, kind = null, seller = null, contact = true } = {}) {
-  const where = mine ? ['l.usuario_id = ?'] : [`l.status = 'approved'`, 'l.expires > NOW()']
+  const where = mine ? ['l.usuario_id = ?'] : [ON_VIEW]
   const params = mine ? [viewerId] : []
   if (!mine && seller !== null && seller !== undefined && seller !== '') {
     if (!/^[1-9]\d{0,9}$/.test(String(seller))) return []
@@ -374,14 +396,15 @@ export async function listListings(pool, store, { viewerId, mine = false, collec
 /* UNA SOLA, POR SU NÚMERO (2026-12-02). Hace falta desde que las publicaciones se comparten:
    quien llega por un enlace cae en `#mercado/p/12`, y esa publicación puede no estar entre las
    60 más nuevas que trae el feed —o ser propia y estar pausada—. La ve quien podría verla
-   por las listas: cualquiera con sesión si está publicada y vigente, su dueño siempre, y el
-   admin siempre (con la cuenta de quien publica, que es lo que necesita para moderar). */
+   por las listas: cualquiera con sesión si está a la vista (publicada y vigente, o vendida), su
+   dueño siempre, y el admin siempre (con la cuenta de quien publica, que es lo que necesita para
+   moderar). */
 export async function findListing(pool, store, listingId, { viewerId, admin = false, contact = true }) {
   const id = Number(listingId)
   if (!Number.isInteger(id) || id < 1) return null
   const [rows] = await pool.query(
     `SELECT ${LISTING_COLUMNS} FROM listing l JOIN usuario u ON u.id = l.usuario_id
-      WHERE l.id = ? AND ((l.status = 'approved' AND l.expires > NOW()) OR l.usuario_id = ? OR ?)`,
+      WHERE l.id = ? AND (${ON_VIEW} OR l.usuario_id = ? OR ?)`,
     [id, viewerId, admin ? 1 : 0]
   )
   const [listing] = await withPhotos(pool, store, rows, viewerId, { showAccount: admin, contact })
@@ -414,12 +437,13 @@ export const findPublicListing = (pool, store, listingId) =>
    es un robot sin sesión, así que esto es PÚBLICO, y por eso devuelve lo justo: el título, el
    precio y la foto de portada de una publicación que YA está a la vista de cualquiera que entre
    a la app. Nada del vendedor: ni el nombre, ni la provincia, ni el WhatsApp. Lo que no está
-   publicado —borrador, en revisión, pausada, vendida, vencida— contesta que no existe. */
+   a la vista —borrador, en revisión, pausada, vencida— contesta que no existe. Una VENDIDA sí
+   está (2026-12-10), y viaja con `sold: true` para que la tarjeta lo diga. */
 export async function shareOf(pool, store, listingId) {
   const id = Number(listingId)
   if (!Number.isInteger(id) || id < 1) return null
   const [rows] = await pool.query(
-    `SELECT id, kind, title, price, negotiable FROM listing WHERE id = ? AND status = 'approved' AND expires > NOW()`, [id]
+    `SELECT l.id, l.kind, l.title, l.price, l.negotiable, l.status FROM listing l WHERE l.id = ? AND ${ON_VIEW}`, [id]
   )
   if (!rows.length) return null
   const [photos] = await pool.query('SELECT object_key FROM listing_photo WHERE listing_id = ? ORDER BY id LIMIT 1', [id])
@@ -430,6 +454,7 @@ export async function shareOf(pool, store, listingId) {
     title: listing.title,
     price: listing.price,
     negotiable: Number(listing.negotiable) === 1,
+    sold: listing.status === 'sold',
     cover: photos.length && store ? store.urlOf(photos[0].object_key) : null,
   }
 }

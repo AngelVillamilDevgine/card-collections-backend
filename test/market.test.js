@@ -306,7 +306,7 @@ test('los filtros del feed: por colección y por tipo', async () => {
   assert.equal((await feed(boss, '?kind=cualquiera')).length, 3, 'un filtro que no existe no filtra')
 })
 
-test('pausada o vendida sale del feed; retomada vuelve; y vencida tampoco se muestra', async () => {
+test('pausada sale del feed; retomada vuelve; vencida tampoco se muestra; y una vendida no se retoma', async () => {
   const boss = await register(BOSS)
   await withProfile(boss)
   const id = await live(boss)
@@ -627,7 +627,8 @@ test('compartir: de una publicada viajan el título, el precio y la portada, y N
   const r = await app.inject({ method: 'GET', url: `/api/market/share/${id}` })
   assert.equal(r.statusCode, 200)
   const shared = r.json()
-  assert.deepEqual(Object.keys(shared).sort(), ['cover', 'id', 'kind', 'negotiable', 'price', 'title'])
+  assert.deepEqual(Object.keys(shared).sort(), ['cover', 'id', 'kind', 'negotiable', 'price', 'sold', 'title'])
+  assert.equal(shared.sold, false)
   assert.equal(shared.title, CARD.title)
   assert.equal(shared.price, CARD.price)
   assert.equal(shared.negotiable, true)
@@ -805,6 +806,76 @@ test('una publicación sin sesión: la publicada se ve sin el WhatsApp, y todo l
   await gone(hers, 'una en revisión, ni para el admin por esta puerta', auth(boss))
   assert.equal(await findPublicListing(pool, null, hers), null)
   assert.deepEqual(await listPublicListings(pool, null), [])
+})
+
+// ------------------------------------------------------------ lo vendido sigue a la vista
+
+/* Angel (2026-12-10): «cuando marco algo como vendido no quiero que deje de mostrarse, sólo que
+   se agregue un chip que diga vendido sobre la miniatura». Una vendida sigue donde estaba —el
+   feed, el catálogo de su vendedor, su propia dirección, con sesión y sin ella— y viaja con su
+   estado, que es lo que dibuja el cartel. Y no vence: el plazo de 30 días es de lo que está en
+   venta. Lo que NO puede pasar de rebote: que con eso se destape una pausada, un borrador o el
+   WhatsApp de alguien. */
+test('VENDIDA SIGUE A LA VISTA: en el feed, en el catálogo, por su número y sin sesión, con su estado; y no vence', async () => {
+  const boss = await register(BOSS)
+  const ana = await register(ANA)
+  await withProfile(boss)
+  const id = await live(boss)
+  const other = await live(boss, LOT)
+  const move = (which, status) => app.inject({ method: 'POST', url: `/api/market/listings/${which}/status`, payload: { status }, headers: auth(boss) })
+  const pairs = (listings) => listings.map((l) => [l.id, l.status]).sort((a, b) => a[0] - b[0])
+  assert.equal((await move(id, 'sold')).statusCode, 200)
+
+  /* En el feed de otra cuenta están las dos, y la vendida dice que lo está. */
+  assert.deepEqual(pairs(await feed(ana)), [[id, 'sold'], [other, 'approved']])
+  /* En el catálogo de su vendedor, y con los filtros de siempre. */
+  assert.deepEqual(pairs(await feed(ana, `?seller=${await idOf(BOSS)}`)), [[id, 'sold'], [other, 'approved']])
+  assert.deepEqual(pairs(await feed(ana, '?collection=leyenda')), [[id, 'sold']])
+  /* Por su número, con sesión. */
+  const one = await app.inject({ method: 'GET', url: `/api/market/listings/${id}`, headers: auth(ana) })
+  assert.equal(one.statusCode, 200)
+  assert.equal(one.json().listing.status, 'sold')
+  /* Sin sesión: en el feed público y por su número, y sin el WhatsApp ni la cuenta de nadie. */
+  const open = await publicFeed()
+  assert.deepEqual(pairs(open.json().listings), [[id, 'sold'], [other, 'approved']])
+  assert.ok(!PRIVATE.test(open.body))
+  const single = await app.inject({ method: 'GET', url: `/api/market/public/listings/${id}` })
+  assert.equal(single.statusCode, 200)
+  assert.equal(single.json().listing.status, 'sold')
+  assert.ok(!PRIVATE.test(single.body))
+  /* La tarjeta de compartir sigue saliendo, y dice que se vendió. */
+  const shared = await app.inject({ method: 'GET', url: `/api/market/share/${id}` })
+  assert.equal(shared.statusCode, 200)
+  assert.equal(shared.json().sold, true)
+  assert.equal((await shareOf(pool, null, id)).sold, true)
+
+  /* NO VENCE: pasado el plazo, la vendida sigue y la que estaba en venta se va. */
+  await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE')
+  assert.deepEqual(pairs(await feed(ana)), [[id, 'sold']])
+  assert.deepEqual(pairs((await publicFeed()).json().listings), [[id, 'sold']])
+  assert.equal((await app.inject({ method: 'GET', url: `/api/market/listings/${id}`, headers: auth(ana) })).statusCode, 200)
+  assert.equal((await app.inject({ method: 'GET', url: `/api/market/public/listings/${id}` })).statusCode, 200)
+  assert.equal((await app.inject({ method: 'GET', url: `/api/market/share/${id}` })).statusCode, 200)
+  assert.equal((await app.inject({ method: 'GET', url: `/api/market/public/listings/${other}` })).statusCode, 404, 'la vencida que no se vendió sigue sin verse')
+  assert.equal((await app.inject({ method: 'GET', url: `/api/market/share/${other}` })).statusCode, 404)
+
+  /* SÓLO LO VENDIDO: una pausada sigue sin verse, por ninguna de las puertas. */
+  const paused = await live(boss, LOT)
+  await move(paused, 'paused')
+  assert.deepEqual(pairs(await feed(ana)), [[id, 'sold']])
+  assert.equal((await app.inject({ method: 'GET', url: `/api/market/listings/${paused}`, headers: auth(ana) })).statusCode, 404)
+  assert.equal((await app.inject({ method: 'GET', url: `/api/market/public/listings/${paused}` })).statusCode, 404)
+  assert.equal((await app.inject({ method: 'GET', url: `/api/market/share/${paused}` })).statusCode, 404)
+  /* Una pausada que se da por vendida vuelve a la vista, con su cartel: vendida es vendida. */
+  assert.equal((await move(paused, 'sold')).statusCode, 200)
+  assert.deepEqual(pairs(await feed(ana)), [[id, 'sold'], [paused, 'sold']])
+  /* Y no tiene vuelta: ni se retoma ni se pausa. Borrada, se va de todos lados. */
+  assert.equal((await move(id, 'approved')).statusCode, 400)
+  assert.equal((await move(id, 'paused')).statusCode, 400)
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/market/listings/${id}`, headers: auth(boss) })).statusCode, 200)
+  assert.deepEqual(pairs(await feed(ana)), [[paused, 'sold']])
+  assert.equal((await app.inject({ method: 'GET', url: `/api/market/public/listings/${id}` })).statusCode, 404)
+  assert.equal((await app.inject({ method: 'GET', url: `/api/market/share/${id}` })).statusCode, 404)
 })
 
 // ------------------------------------------------------------ el catálogo de un vendedor

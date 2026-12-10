@@ -42,12 +42,12 @@ token, nunca de la URL: no hay forma de pedir la colección de otro.
 | `GET` `POST` | `/api/admin/notices` | los avisos para todos: listar y publicar. `POST …/:id/repeat` lo muestra de nuevo y `POST …/:id/off` lo apaga. Sólo admin |
 | `GET` `POST` | `/api/market/listings` | el feed del Mercado (`?collection=&kind=&mine=1`, y `?seller=<número>` para el catálogo de un vendedor) y crear un borrador |
 | `GET` | `/api/market/listings/:id` | una sola, por su número: a donde llega quien abre un enlace compartido |
-| `GET` | `/api/market/public/listings` | **sin sesión**: el feed de lo publicado y vigente (`?collection=&kind=&seller=`). Del vendedor, su número, el nombre de pila y la provincia; **el WhatsApp no viaja** |
-| `GET` | `/api/market/public/listings/:id` | **sin sesión**: una publicada, por su número, con lo mismo. Lo que no está a la vista, 404 |
-| `GET` | `/api/market/share/:id` | **sin sesión**: título, precio y portada de una publicada, para armar la vista previa al compartirla. Nada del vendedor |
+| `GET` | `/api/market/public/listings` | **sin sesión**: el feed de lo que está a la vista —lo publicado y vigente, y lo vendido— (`?collection=&kind=&seller=`). Del vendedor, su número, el nombre de pila y la provincia; **el WhatsApp no viaja** |
+| `GET` | `/api/market/public/listings/:id` | **sin sesión**: una que está a la vista, por su número, con lo mismo. Lo que no, 404 |
+| `GET` | `/api/market/share/:id` | **sin sesión**: título, precio, portada y si ya se vendió (`sold`) de una que está a la vista, para armar la vista previa al compartirla. Nada del vendedor |
 | `POST` | `/api/market/listings/:id/photos` | una foto, como la imagen pelada (`Content-Type: image/jpeg`). Hasta 4 |
 | `POST` | `/api/market/listings/:id/publish` | de borrador a revisión; la de un admin sale aprobada |
-| `POST` | `/api/market/listings/:id/status` | `{status}` — pausar, volver a publicar o dar por vendida |
+| `POST` | `/api/market/listings/:id/status` | `{status}` — pausar, volver a publicar o dar por vendida (que es final: una vendida sólo se borra) |
 | `DELETE` | `/api/market/listings/:id` | borrarla, con sus fotos (y `…/photos/:photoId`, una foto de un borrador) |
 | `GET` | `/api/admin/market/pending` | lo que espera revisión. `POST /api/admin/market/listings/:id/approve` o `…/reject` decide. Sólo admin |
 | `POST` | `/api/pulse` | contadores anónimos de la puerta de entrada; contesta 204 siempre |
@@ -71,8 +71,15 @@ nunca el WhatsApp del vendedor: una dirección pública que devuelve teléfonos 
 para quien quiera juntarlos. Ese dato sale sólo por las rutas con sesión. Pasan por
 `canUseMarket` como las demás: si el Mercado se cierra, se cierran con él.
 
-**El catálogo de un vendedor es el feed con un filtro más**, `?seller=<número>`: lo aprobado
-y vigente de esa cuenta. Cada publicación lleva ese número en `seller.id`. No hay una ruta de
+**Lo vendido sigue a la vista.** «A la vista» es UNA regla (`ON_VIEW`, en `src/market.js`):
+lo aprobado y vigente, **más lo vendido**. Una publicación dada por vendida sigue saliendo en
+el feed, en el catálogo de su vendedor, por su número y sin sesión, con `status: 'sold'` —el
+front le pone el cartel «Vendido»—, y **no vence**: se va cuando su dueño la borra. Una
+pausada, una vencida o una que espera revisión siguen sin verse. La tarjeta de compartir lo
+dice en `sold`.
+
+**El catálogo de un vendedor es el feed con un filtro más**, `?seller=<número>`: lo que esa
+cuenta tiene a la vista. Cada publicación lleva ese número en `seller.id`. No hay una ruta de
 «perfil»: el nombre y la provincia viajan pegados a cada publicación a la vista, así que de
 una cuenta sin nada publicado no se puede saber nada —la lista viene vacía, igual que para
 una que no existe—. Un `seller` que no es un número también trae la lista vacía, no el feed
