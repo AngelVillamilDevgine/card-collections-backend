@@ -21,6 +21,7 @@ import { createPhotoStore, readPhotoConfig } from './photos.js'
 import { readCollection, saveCard, saveCards, replaceCollection, validateCard, validateBatch, validateReplacement, isValidCardKey } from './collection.js'
 import { recordUserVisit, buildAdminSummary, parseCollections, readHealth, todayInArgentina } from './stats.js'
 import { recordPulse, recordVisit } from './pulse.js'
+import { parseUses, recordUses, usesSummary } from './uses.js'
 import { createLimiter, WINDOW } from './limiter.js'
 import { looksLikeTestEmail, connectionKey, oneAtATime, SIGNUPS_PER_CONNECTION } from './signup.js'
 
@@ -218,7 +219,11 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
        era una parte medible del número que el panel existe para mostrar. */
     /* Por PREFIJO y no por ruta exacta desde que hay más de una de admin: generar una
        clave provisoria tampoco es usar la app. */
-    if (!request.routeOptions?.url?.startsWith('/api/admin/'))
+    /* Y mandar la tanda de toques de los botones tampoco: es una estadística sobre un uso que
+       ya anotó el pedido que cargó la app. Si contara, los toques del admin adentro del panel
+       volverían a anotarle la visita que la regla de arriba le saca. */
+    const route = request.routeOptions?.url ?? ''
+    if (!route.startsWith('/api/admin/') && route !== '/api/uses')
       recordUserVisit(pool, user.id, request.query?.app === '1') // una vez por día, sin esperarla
   }
 
@@ -626,6 +631,25 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
        cuentan (`aparte`). Si no manda nada —o manda cualquier cosa— el panel contesta igual,
        sin partir por colección. */
     return buildAdminSummary(pool, parseCollections(request.query?.cols, request.query?.aparte))
+  })
+
+  /* --- Cuánto se usa cada botón (uses.js) ------------------------------------ */
+
+  /* La tanda de toques que junta el front. Contesta 204 SIEMPRE que haya sesión, valga o no lo
+     que llegó: lo que no vale se saltea adentro de `parseUses`, y el front no mira la respuesta.
+     El cuerpo de una tanda de verdad no pasa de 3 KB. */
+  app.post('/api/uses', { preHandler: requireSession, bodyLimit: 8 * 1024 }, async (request, reply) => {
+    await recordUses(pool, request.user.id, todayInArgentina(), parseUses(request.body))
+    return reply.code(204).send()
+  })
+
+  /* El resumen, para el panel. Va APARTE de `/api/admin/resumen` a propósito: son cuatro
+     consultas que sólo hacen falta cuando se abre la pantalla de los botones, y Angel ya sacó
+     del resumen lo que se calculaba en cada apertura sin que nadie lo mirara («no quiero gastar
+     procesamiento al pedo»). Los toques de los admins no cuentan. */
+  app.get('/api/admin/uses', { preHandler: requireSession }, async (request, reply) => {
+    if (!isAdmin(request.user.usuario)) return reply.callNotFound()
+    return usesSummary(pool, todayInArgentina(), ADMINS)
   })
 
   /* --- Colección ------------------------------------------------------------- */

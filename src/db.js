@@ -204,6 +204,22 @@ const TABLE_DEFINITIONS = [
      CONSTRAINT upload_de_usuario FOREIGN KEY (usuario_id)
        REFERENCES usuario(id) ON DELETE CASCADE
    ) ${TABLE_OPTIONS}`,
+
+  /* CUÁNTO SE USA CADA BOTÓN (uses.js): las veces que cada cuenta tocó cada botón, por día.
+     Por cuenta y no un contador suelto, para poder decir cuántas PERSONAS lo usan y dejar
+     afuera los toques del admin. La primaria empieza por el día y el botón, que es como se la
+     resume; el índice por cuenta es el de la clave foránea y el del tope diario de cada cuenta.
+     Lo más viejo que lo que el panel muestra se poda solo (`USE_KEEP_DAYS`). */
+  `CREATE TABLE IF NOT EXISTS button_use (
+     day        DATE         NOT NULL,
+     k          VARCHAR(40)  NOT NULL,
+     usuario_id INT UNSIGNED NOT NULL,
+     n          INT UNSIGNED NOT NULL DEFAULT 0,
+     PRIMARY KEY (day, k, usuario_id),
+     KEY use_de_cuenta (usuario_id, day),
+     CONSTRAINT use_de_usuario FOREIGN KEY (usuario_id)
+       REFERENCES usuario(id) ON DELETE CASCADE
+   ) ${TABLE_OPTIONS}`,
 ]
 
 /* La URL lleva la contraseña del MySQL, así que en producción no viaja como variable

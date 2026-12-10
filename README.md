@@ -51,6 +51,8 @@ token, nunca de la URL: no hay forma de pedir la colección de otro.
 | `DELETE` | `/api/market/listings/:id` | borrarla, con sus fotos (y `…/photos/:photoId`, una foto de un borrador) |
 | `GET` | `/api/admin/market/pending` | lo que espera revisión. `POST /api/admin/market/listings/:id/approve` o `…/reject` decide. Sólo admin |
 | `POST` | `/api/pulse` | contadores anónimos de la puerta de entrada; contesta 204 siempre |
+| `POST` | `/api/uses` | la tanda de toques de los botones: `{"zona.boton": veces}`. Con sesión; contesta 204 siempre y no cuenta como visita del día |
+| `GET` | `/api/admin/uses` | cuánto se usa cada botón, por período: `[nombre, veces, personas]`, sin los toques de los admins. Sólo admin |
 | `GET` | `/api/salud` | sin token; toca la base. La mira el deploy |
 
 `PUT /api/cartas/:clave` es el camino de todos los días: un toque manda una carta y no
