@@ -346,8 +346,25 @@ export const LOADED_MIN_CARDS = 20
 /* El paquete de un rango: todo lo que el panel muestra filtrado. `moved` usa
    `carta.marked_at`, que las filas anteriores a su migración tienen en NULL — esas
    quedan afuera de todos los rangos por igual, que es lo honesto que se puede. */
-async function rangePack(pool, from, to, clicksSince = null) {
-  const [visitors, visitorsNew, signups, signupsLoaded, signupClickers, [[usage]], [pulses], [moved], [devices]] = await Promise.all([
+/* LOS TRES AGREGADOS DEL 2026-12-14, que salieron de revisar el embudo con Angel:
+
+   · `visitorsGuest`: de los visitantes, los que VIERON la landing. Es el denominador honesto
+     del click a anotarse: el que pasa con sesión es redirigido y no puede tocar nada.
+   · `typedPeople`: de los que tocaron «anotarse», los que escribieron algo en el alta. Es donde
+     se pierde ese paso (medido: la mitad no escribe nada; el que escribe, termina).
+   · `signupsByButton` / `signupsOther` / `signupsMarket`: los registros partidos por el camino
+     por el que llegaron (`usuario.signup_from`). «Registros» contaba TODA cuenta nueva y se
+     dividía por los clicks a anotarse, como si fueran la misma gente.
+   · `sources`: de dónde vienen los que vieron la landing, y cuántos de cada origen tocaron
+     anotarse.
+
+   Dos de los cuatro tienen un «desde» (`since`), igual que los clicks por persona: un período
+   que empieza antes de que se midiera manda null, y el panel dibuja lo de antes. */
+async function rangePack(pool, from, to, since = {}) {
+  const clicksSince = since.clicks ?? null
+  const SIGNUP_BUTTONS = "('login:hero', 'login:closing')"
+  const [visitors, visitorsNew, signups, signupsLoaded, signupClickers, [[usage]], [pulses], [moved], [devices],
+    visitorsGuest, typedClickers, [[paths]], [sources]] = await Promise.all([
     queryScalar(pool, 'SELECT COUNT(DISTINCT vid) FROM visitor_day WHERE day BETWEEN ? AND ?', [from, to]),
     queryScalar(pool, 'SELECT COUNT(*) FROM visitor WHERE first_day BETWEEN ? AND ?', [from, to]),
     queryScalar(pool, `SELECT COUNT(*) FROM usuario WHERE DATE(${toLocalTime('creado')}) BETWEEN ? AND ?`, [from, to]),
@@ -386,13 +403,43 @@ async function rangePack(pool, from, to, clicksSince = null) {
         WHERE vd.day BETWEEN ? AND ? GROUP BY v.device ORDER BY n DESC`,
       [from, to]
     ),
+    queryScalar(pool, 'SELECT COUNT(DISTINCT vid) FROM visitor_day WHERE day BETWEEN ? AND ? AND saw_landing = 1', [from, to]),
+    queryScalar(pool,
+      `SELECT COUNT(DISTINCT a.vid) FROM visitor_click a
+         JOIN visitor_click b ON b.vid = a.vid AND b.k = 'login:typed' AND b.day BETWEEN ? AND ?
+        WHERE a.day BETWEEN ? AND ? AND a.k IN ${SIGNUP_BUTTONS}`,
+      [from, to, from, to]),
+    pool.query(
+      `SELECT COALESCE(SUM(signup_from IN ('hero', 'closing')), 0) button,
+              COALESCE(SUM(signup_from = 'market'), 0) market
+         FROM usuario WHERE DATE(${toLocalTime('creado')}) BETWEEN ? AND ?`,
+      [from, to]
+    ),
+    pool.query(
+      `SELECT d.source, COUNT(DISTINCT d.vid) n, COUNT(DISTINCT c.vid) clicked
+         FROM visitor_day d
+         LEFT JOIN visitor_click c ON c.vid = d.vid AND c.day BETWEEN ? AND ? AND c.k IN ${SIGNUP_BUTTONS}
+        WHERE d.day BETWEEN ? AND ? AND d.saw_landing = 1 AND d.source IS NOT NULL
+        GROUP BY d.source ORDER BY n DESC, d.source`,
+      [from, to, from, to]
+    ),
   ])
+  const measured = (day) => Boolean(day) && day <= from
   const byKey = {}
   for (const f of pulses) byKey[f.k] = Number(f.n)
   const sum = (...ks) => ks.reduce((a, k) => a + (byKey[k] ?? 0), 0)
   return {
     desde: from, hasta: to,
     visitors, visitorsNew, signups, signupsLoaded,
+    visitorsGuest,
+    typedPeople: measured(since.typed) ? typedClickers : null,
+    typedSince: since.typed ?? null,
+    signupsByButton: measured(since.paths) ? Number(paths.button) : null,
+    signupsOther: measured(since.paths) ? signups - Number(paths.button) : null,
+    signupsMarket: measured(since.paths) ? Number(paths.market) : null,
+    pathsSince: since.paths ?? null,
+    sources: sources.map((f) => ({ source: f.source, n: Number(f.n), clicked: Number(f.clicked) })),
+    sourcesSince: since.sources ?? null,
     usedApp: Number(usage.total),
     usedWeb: Number(usage.web),
     usedInstalled: Number(usage.installed),
@@ -418,9 +465,20 @@ export async function periodSummaries(pool, today) {
      «Hoy» con media jornada de personas y «Registros» arriba del 100%. Lo encontró la
      revisión antes del deploy. */
   const [[{ since }]] = await pool.query("SELECT DATE_FORMAT(MIN(day) + INTERVAL 1 DAY, '%Y-%m-%d') since FROM visitor_click")
+  /* Lo mismo para «empezaron a escribir» y para el camino de cada alta: el primer día está
+     partido (hasta que Pages sirve el front nuevo llegan sin el dato), así que el primero
+     entero es el siguiente. El origen de las visitas es un reparto y no una cuenta contra otra:
+     ahí vale desde el primer día que se anotó, y el panel dice desde cuándo. */
+  const [[{ typed }]] = await pool.query(
+    "SELECT DATE_FORMAT(MIN(day) + INTERVAL 1 DAY, '%Y-%m-%d') typed FROM visitor_click WHERE k = 'login:typed'")
+  const [[{ paths }]] = await pool.query(
+    `SELECT DATE_FORMAT(DATE(MIN(${toLocalTime('creado')})) + INTERVAL 1 DAY, '%Y-%m-%d') paths
+       FROM usuario WHERE signup_from IS NOT NULL`)
+  const [[{ sources }]] = await pool.query(
+    "SELECT DATE_FORMAT(MIN(day), '%Y-%m-%d') sources FROM visitor_day WHERE source IS NOT NULL")
   const out = {}
   for (const [name, r] of Object.entries(ranges)) {
-    out[name] = await rangePack(pool, r.from, r.to, since)
+    out[name] = await rangePack(pool, r.from, r.to, { clicks: since, typed, paths, sources })
   }
   return out
 }

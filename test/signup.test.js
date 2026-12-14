@@ -4,7 +4,7 @@ import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createDbPool, prepareSchema } from '../src/db.js'
 import { clearVisitMarks } from '../src/stats.js'
-import { looksLikeTestEmail, networkOf, connectionKey, SIGNUPS_PER_CONNECTION } from '../src/signup.js'
+import { looksLikeTestEmail, networkOf, connectionKey, SIGNUPS_PER_CONNECTION, SIGNUP_PATHS } from '../src/signup.js'
 
 const TEST_DB_URL = process.env.DBZ_MYSQL_URL_TEST ?? 'mysql://root:prueba@127.0.0.1:3307/dbz_prueba'
 let pool
@@ -115,4 +115,23 @@ test('las altas que llegan JUNTAS desde una conexión también son tres', async 
   assert.equal(concurrentIpv6Signups.filter((r) => r.statusCode === 200).length, SIGNUPS_PER_CONNECTION)
   const [[{ n }]] = await pool.query('SELECT COUNT(*) n FROM usuario')
   assert.equal(n, 2 * SIGNUPS_PER_CONNECTION)
+})
+
+// ------------------------------------------------------------ por qué camino llegó el alta
+
+test('el alta guarda por qué camino llegó, de una lista cerrada', async () => {
+  const signupFrom = (user, from, ip) => app.inject({
+    method: 'POST', url: '/api/registro', payload: { usuario: user, clave: 'kamehameha', from },
+    headers: { 'cf-connecting-ip': ip },
+  })
+  assert.equal((await signupFrom('uno@hotmail.com', 'hero', '10.77.0.1')).statusCode, 200)
+  assert.equal((await signupFrom('dos@hotmail.com', 'market', '10.77.0.2')).statusCode, 200)
+  // Lo que no está en la lista no se guarda, y no frena el alta: es una estadística.
+  assert.equal((await signupFrom('tres@hotmail.com', 'inventado', '10.77.0.3')).statusCode, 200)
+  assert.equal((await signupFrom('cuatro@hotmail.com', { $ne: 1 }, '10.77.0.4')).statusCode, 200)
+  // Un front de antes no lo manda.
+  assert.equal((await signupFrom('cinco@hotmail.com', undefined, '10.77.0.5')).statusCode, 200)
+  const [rows] = await pool.query('SELECT signup_from FROM usuario ORDER BY id')
+  assert.deepEqual(rows.map((r) => r.signup_from), ['hero', 'market', null, null, null])
+  assert.deepEqual([...SIGNUP_PATHS].sort(), ['closing', 'closing-acct', 'direct', 'hero', 'hero-acct', 'market'])
 })

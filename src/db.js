@@ -30,6 +30,9 @@ const TABLE_DEFINITIONS = [
      province    VARCHAR(40)  NULL,
      -- HMAC de la conexión desde la que se creó (nunca la IP). Ver signup.js y addSignupNet().
      signup_net  CHAR(64)     NULL,
+     -- Por qué camino llegó al formulario la carga de página que creó la cuenta: uno de
+     -- SIGNUP_PATHS (signup.js). NULL en las de antes y en las de un front viejo. Ver addSignupFrom().
+     signup_from VARCHAR(16)  NULL,
      -- El id del último aviso que esta cuenta cerró. Ver notices.js y addNoticeSeen().
      notice_seen INT UNSIGNED NOT NULL DEFAULT 0,
      UNIQUE KEY usuario_unico (usuario),
@@ -125,6 +128,11 @@ const TABLE_DEFINITIONS = [
   `CREATE TABLE IF NOT EXISTS visitor_day (
      day DATE     NOT NULL,
      vid CHAR(16) NOT NULL,
+     -- 1 = ese día vio la landing al menos una vez (pasó sin sesión y no como app instalada).
+     -- NULL sólo en lo que escribe una versión de antes. Ver addVisitDetail() y pulse.js.
+     saw_landing TINYINT UNSIGNED NULL,
+     -- De dónde vino, uno de SOURCES (pulse.js). NULL = no se sabe (lo de antes).
+     source      VARCHAR(12)      NULL,
      PRIMARY KEY (day, vid)
    ) ${TABLE_OPTIONS}`,
 
@@ -303,7 +311,53 @@ export async function prepareSchema(pool) {
   await normalizeWhatsappColumn(pool)
   await addSignupNet(pool)
   await addNoticeSeen(pool)
+  await addSignupFrom(pool)
+  await addVisitDetail(pool)
   await seedVisits(pool)
+}
+
+/* Por qué camino llegó cada alta (2026-12-14): el panel dividía «Registros» por los clicks a
+   anotarse, y desde que el Mercado se ve sin cuenta hay altas que no pasan por ese botón.
+   Nullable, para que la versión vieja —que convive con la nueva en el deploy— siga insertando
+   sin nombrarla; las cuentas de antes quedan en NULL, y de ésas no se puede saber. */
+async function addSignupFrom(pool) {
+  const [rows] = await pool.query(
+    `SELECT 1 FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'usuario' AND COLUMN_NAME = 'signup_from'`
+  )
+  if (!rows.length) await pool.query('ALTER TABLE usuario ADD COLUMN signup_from VARCHAR(16) NULL')
+}
+
+/* La presencia del día gana dos datos: si vio la landing y de dónde vino (pulse.js). Las dos
+   columnas van nullable por lo de siempre: la versión vieja sigue insertando (día, vid) a secas.
+
+   LO DE ANTES SE ESTIMA, y conviene saber con qué. El origen no se puede reconstruir: queda en
+   NULL. «Vio la landing» sí, casi siempre: quien NUNCA pasó con sesión ni como app la vio todos
+   sus días (`visitor` guarda esas dos banderas, que suben y no bajan), y quien ese día tocó un
+   botón de la landing también. Lo único que se supone es el resto —un navegador que alguna vez
+   pasó con sesión, en un día sin ningún click—: se lo da por redirigido, que es lo normal en
+   quien ya tiene cuenta. Medido sobre diciembre de 2026 antes de aplicarlo: 15 de 89 visitantes.
+
+   Corre en CADA arranque y sólo toca lo que está en NULL: lo que haya escrito la versión vieja
+   durante un deploy, o después de un rollback, se completa solo en el arranque siguiente. */
+async function addVisitDetail(pool) {
+  const [rows] = await pool.query(
+    `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'visitor_day' AND COLUMN_NAME IN ('saw_landing', 'source')`
+  )
+  const present = new Set(rows.map((r) => r.COLUMN_NAME))
+  if (!present.has('saw_landing')) await pool.query('ALTER TABLE visitor_day ADD COLUMN saw_landing TINYINT UNSIGNED NULL')
+  if (!present.has('source')) await pool.query('ALTER TABLE visitor_day ADD COLUMN source VARCHAR(12) NULL')
+  await pool.query(
+    `UPDATE visitor_day d JOIN visitor v ON v.vid = d.vid
+        SET d.saw_landing = IF(
+              (v.with_session = 0 AND v.standalone = 0)
+              OR EXISTS (SELECT 1 FROM visitor_click c
+                          WHERE c.vid = d.vid AND c.day = d.day
+                            AND c.k IN ('login:hero', 'login:closing', 'login:hero-acct', 'login:closing-acct')),
+              1, 0)
+      WHERE d.saw_landing IS NULL`
+  )
 }
 
 /* Qué aviso cerró cada cuenta. Migración aparte y no sólo en el CREATE, por lo de siempre:

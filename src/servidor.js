@@ -23,7 +23,7 @@ import { recordUserVisit, buildAdminSummary, parseCollections, readHealth, today
 import { recordPulse, recordVisit } from './pulse.js'
 import { parseUses, recordUses, usesSummary } from './uses.js'
 import { createLimiter, WINDOW } from './limiter.js'
-import { looksLikeTestEmail, connectionKey, oneAtATime, SIGNUPS_PER_CONNECTION } from './signup.js'
+import { looksLikeTestEmail, connectionKey, oneAtATime, SIGNUPS_PER_CONNECTION, SIGNUP_PATHS } from './signup.js'
 
 const PORT = Number(process.env.PORT ?? 8787)
 // En Docker hay que escuchar en todas las interfaces o Traefik no llega al contenedor.
@@ -239,7 +239,8 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
     // Cuentan todos, salgan bien o mal: lo que se limita acá es crear cuentas.
     recordFailure(bucketKey)
 
-    const { usuario: username, clave: password } = request.body ?? {}
+    const { usuario: username, clave: password, from } = request.body ?? {}
+    const signupFrom = SIGNUP_PATHS.has(from) ? from : null
     const validationError = validateSignupCredentials(username, password)
     if (validationError) return reply.code(400).send({ error: validationError })
 
@@ -266,8 +267,8 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
       if (recentSignups >= SIGNUPS_PER_CONNECTION) return { limitReached: true }
       try {
         const [r] = await pool.query(
-          'INSERT INTO usuario (usuario, hash, signup_net) VALUES (?, ?, ?)',
-          [username, await hashPassword(password), signupNet]
+          'INSERT INTO usuario (usuario, hash, signup_net, signup_from) VALUES (?, ?, ?, ?)',
+          [username, await hashPassword(password), signupNet, signupFrom]
         )
         return { id: r.insertId }
       } catch (e) {

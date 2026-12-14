@@ -73,9 +73,81 @@ export function deviceOf(ua = '') {
   return 'otro'
 }
 
+/* DE DÓNDE VIENE CADA VISITA (2026-12-14). Lo pidió Angel después de revisar el embudo: no se
+   sabía de dónde llegaba nadie, y el día que entró la mitad de las altas de un mes no hubo
+   forma de saber por qué.
+
+   LA LISTA ES CERRADA, por lo mismo que la de las claves: el dato lo manda el cliente. Lo que
+   viaja es el NOMBRE DEL SITIO de donde vino (`l.facebook.com`), nunca la dirección entera, o
+   `app:<paquete>` cuando Android dice qué app abrió el enlace; acá se lo reduce a uno de estos
+   nombres y lo demás no se guarda. Lo que no se reconoce es «otro» y deja el sitio en el LOG de
+   la API, igual que los aparatos sin identificar, para poder sumarlo a la lista.
+
+   «DIRECTO» ES TAMBIÉN WHATSAPP: un toque en un chat abre el navegador sin decir de dónde
+   viene, igual que una dirección escrita a mano o un marcador. Eso no tiene arreglo de este
+   lado. El navegador de ADENTRO de Facebook y de Instagram sí se reconoce, por su User-Agent,
+   aunque no mande de dónde viene. */
+export const SOURCES = ['directo', 'google', 'buscador', 'facebook', 'instagram', 'whatsapp', 'youtube', 'tiktok', 'twitter', 'telegram', 'otro']
+
+/* Cada sitio con su dominio EXACTO o un subdominio suyo: `notfacebook.com` no es Facebook.
+   Google es el único con una terminación por país. */
+const under = (...domains) => new RegExp(`(^|\\.)(${domains.map((d) => d.replace(/\./g, '\\.')).join('|')})$`)
+const SITES = [
+  ['google', /(^|\.)google\.(com|co|[a-z]{2,3})(\.[a-z]{2})?$/],
+  ['buscador', under('bing.com', 'duckduckgo.com', 'yahoo.com', 'ecosia.org', 'yandex.com', 'yandex.ru', 'brave.com', 'startpage.com')],
+  ['facebook', under('facebook.com', 'fb.com', 'fb.me', 'messenger.com')],
+  ['instagram', under('instagram.com')],
+  ['whatsapp', under('whatsapp.com', 'wa.me')],
+  ['youtube', under('youtube.com', 'youtu.be')],
+  ['tiktok', under('tiktok.com')],
+  ['twitter', under('twitter.com', 'x.com', 't.co')],
+  ['telegram', under('t.me', 'telegram.org', 'telegram.me')],
+]
+const APPS = {
+  'com.google.android.googlequicksearchbox': 'google',
+  'com.facebook.katana': 'facebook', 'com.facebook.lite': 'facebook', 'com.facebook.orca': 'facebook',
+  'com.instagram.android': 'instagram',
+  'com.whatsapp': 'whatsapp', 'com.whatsapp.w4b': 'whatsapp',
+  'com.google.android.youtube': 'youtube',
+  'com.zhiliaoapp.musically': 'tiktok', 'com.ss.android.ugc.trill': 'tiktok',
+  'com.twitter.android': 'twitter',
+  'org.telegram.messenger': 'telegram',
+}
+const OWN_SITE = /(^|\.)cromeros\.com\.ar$/
+/* El navegador de adentro de cada app. Instagram va antes: su User-Agent a veces trae también
+   las marcas de Facebook, que es el dueño. */
+const IN_APP = [['instagram', /\bInstagram\b/], ['facebook', /\bFB_IAB\b|\bFBAN\b|\bFBAV\b|\bFBIOS\b/], ['tiktok', /musical_ly|BytedanceWebview|\bTikTok\b/i]]
+
+export function sourceOf(ref = '', ua = '') {
+  const own = ref === '' || OWN_SITE.test(ref)
+  if (!own) {
+    if (ref.startsWith('app:')) { if (APPS[ref.slice(4)]) return APPS[ref.slice(4)] }
+    else for (const [name, pattern] of SITES) if (pattern.test(ref)) return name
+  }
+  for (const [name, pattern] of IN_APP) if (pattern.test(ua)) return name
+  return own ? 'directo' : 'otro'
+}
+
+/* Lo que llega en el lugar del origen tiene que tener FORMA de nombre de sitio. Cualquier otra
+   cosa —una dirección entera, con su camino y sus parámetros— se reduce a un signo: ni se
+   guarda ni va al log. */
+const REF_SHAPE = /^(app:)?[a-z0-9._-]{1,80}$/
+const cleanRef = (raw) => {
+  const ref = String(raw ?? '').trim().toLowerCase()
+  return ref === '' || REF_SHAPE.test(ref) ? ref : '?'
+}
+
 /* Cada carga de la landing es UNA visita cruda (el contador `landing` de siempre) y,
    si el vid tiene forma, un upsert del visitante y su presencia del día. Un vid
    inventado que no sea 16 hex sólo cuenta la visita cruda.
+
+   LA PRESENCIA DEL DÍA LLEVA DOS DATOS MÁS (2026-12-14). `saw_landing`: si ese día VIO la
+   landing al menos una vez. Al que pasa con sesión, o como app instalada, `resume.js` lo saca
+   de la página antes de que se pinte nada: no puede tocar «anotarse», y contarlo en el
+   denominador de ese click lo bajaba de 50% a 42% en diciembre. Sube y no baja, así que da igual
+   en qué orden lleguen las visitas del día. Y `source`: de dónde vino (ver `sourceOf`). Queda
+   el PRIMERO de afuera: un «directo» no lo pisa, y uno posterior tampoco. Un front de antes
+   manda cuatro campos y no cinco: ahí el origen queda en NULL, que es «no se sabe», no «directo».
 
    Un ROBOT no deja nada: ni carga, ni visitante — el panel cuenta personas. Y un aparato
    que ni con la lista ampliada se reconoce deja su UA EN EL LOG de la API (no en la
@@ -85,7 +157,12 @@ export function recordVisit(pool, raw, day, ua, log) {
   const device = deviceOf(ua)
   if (device === 'bot') return Promise.resolve()
   if (device === 'otro') log?.info?.({ ua: String(ua ?? '').slice(0, 300) }, 'aparato sin identificar')
-  const [, vid = '', session = '0', standalone = '0'] = String(raw).split('|')
+  const fields = String(raw).split('|')
+  const [, vid = '', session = '0', standalone = '0'] = fields
+  const sawLanding = session !== '1' && standalone !== '1' ? 1 : 0
+  const ref = fields.length >= 5 ? cleanRef(fields[4]) : null
+  const source = ref === null ? null : sourceOf(ref, ua)
+  if (source === 'otro') log?.info?.({ ref }, 'origen sin identificar')
   const jobs = [recordPulse(pool, 'landing', day)]
   if (VID.test(vid)) {
     jobs.push(
@@ -102,7 +179,15 @@ export function recordVisit(pool, raw, day, ua, log) {
           [vid, day, day, session === '1' ? 1 : 0, standalone === '1' ? 1 : 0, device]
         )
         .catch(() => {}),
-      pool.query('INSERT IGNORE INTO visitor_day (day, vid) VALUES (?, ?)', [day, vid]).catch(() => {})
+      pool
+        .query(
+          `INSERT INTO visitor_day (day, vid, saw_landing, source) VALUES (?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+               saw_landing = GREATEST(COALESCE(saw_landing, 0), VALUES(saw_landing)),
+               source = IF(VALUES(source) IS NOT NULL AND (source IS NULL OR source = 'directo'), VALUES(source), source)`,
+          [day, vid, sawLanding, source]
+        )
+        .catch(() => {})
     )
   }
   return Promise.all(jobs)

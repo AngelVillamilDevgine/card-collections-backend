@@ -31,6 +31,13 @@ import { isIPv4, isIPv6 } from 'node:net'
 
 export const SIGNUPS_PER_CONNECTION = 3
 
+/* POR QUÉ CAMINO LLEGÓ EL ALTA (2026-12-14). El front dice cómo llegó al formulario la carga de
+   página que creó la cuenta y se guarda en `usuario.signup_from`: los cuatro botones de la
+   landing (los mismos nombres del `?f=`), `market` si vino mirando el Mercado sin cuenta, y
+   `direct` para todo lo demás. Lista cerrada porque lo manda el cliente: lo que no está acá no
+   se guarda, y tampoco frena el alta — es una estadística. */
+export const SIGNUP_PATHS = new Set(['hero', 'closing', 'hero-acct', 'closing-acct', 'market', 'direct'])
+
 /* Lo de antes de la @ —sin los puntos, que Gmail ignora, y sin lo que va después de un
    «+»—, contra las palabras de probar y nada más: «test», «test2», «prueba1», «asdf»…
    Una palabra que sólo EMPIEZA así («testarossa», «pruebaonline») pasa.
