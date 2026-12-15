@@ -1492,6 +1492,13 @@ test('`ids` trae esas publicaciones si están a la vista, en el orden del feed, 
   assert.deepEqual((await page(boss, `?ids=${draft}&mine=1`)).listings, [], 'ni con `mine`: por número sólo sale lo que está a la vista')
   /* Con los filtros de siempre encima. */
   assert.deepEqual((await page(ana, `?ids=${newest},${third}&kind=lot`)).listings, [])
+  /* Y EL DEL VENDEDOR ES UNO MÁS (2026-12-15): «Me faltan» pasó a ser un check, que vale también
+     adentro del catálogo de un vendedor —«de lo de éste, qué me falta»—. Con los números y el
+     vendedor juntos salen las de ESE vendedor: si el vendedor se ignorara, el catálogo de uno
+     mostraría cartas de otro. */
+  assert.deepEqual((await page(ana, `?ids=${oldest},${newest},${third}&seller=${await idOf(BOSS)}`)).listings.map((l) => l.id), [newest, third, oldest])
+  assert.deepEqual((await page(ana, `?ids=${newest},${third}&seller=${await idOf(ANA)}`)).listings, [], 'las de otro vendedor no salen por pedirlas por número')
+  assert.deepEqual(await page(ana, `?ids=${newest}&seller=abc`), { listings: [], more: false }, 'un vendedor mal escrito no trae nada, tampoco por número')
   /* Números mal escritos se ignoran; si no queda ninguno, la lista viene VACÍA, no el feed entero. */
   assert.deepEqual((await page(ana, `?ids=abc,${third},-4,1.5,0,999999999999`)).listings.map((l) => l.id), [third])
   for (const bad of ['abc', '', ',', '0', '1%20OR%201=1'])
