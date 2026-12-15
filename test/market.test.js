@@ -958,3 +958,94 @@ test('un vendedor mal escrito NO muestra el Mercado entero: viene vacío', async
   assert.equal((await publicFeed('?seller=')).json().listings.length, 1)
   assert.deepEqual(await listPublicListings(pool, null, { seller: 'abc' }), [])
 })
+
+// ------------------------------------------------------------ lo que se vende y a alguien le falta
+
+/* «Se vende una carta que te falta» (2026-12-14). El servidor NO sabe qué le falta a nadie —el
+   catálogo vive en el front—: lo que manda en /api/yo es QUÉ CARTAS ESTÁN EN VENTA, y el front
+   las cruza con la colección. Y guarda, por cuenta, hasta cuándo ya se le avisó. */
+const yo = async (token) => (await app.inject({ method: 'GET', url: '/api/yo', headers: auth(token) })).json()
+const markSeen = (token, at) => app.inject({ method: 'POST', url: '/api/market/seen', payload: { at }, headers: token ? auth(token) : {} })
+/* El reloj es el de la BASE, que es la que compara: el de esta máquina puede estar corrido. */
+const dbNow = async () => Number((await pool.query('SELECT UNIX_TIMESTAMP() t'))[0][0].t)
+
+test('/api/yo trae las cartas en venta de los demás: ni las propias, ni lotes, ni vendidas, ni pausadas, ni en revisión', async () => {
+  const boss = await register(BOSS)
+  const jefa = await register(JEFA)
+  const ana = await register(ANA)
+  for (const token of [boss, jefa, ana]) await withProfile(token)
+  const move = (token, id, status) => app.inject({ method: 'POST', url: `/api/market/listings/${id}/status`, payload: { status }, headers: auth(token) })
+  const ofCromeros = (n, more = {}) => ({ ...CARD, cardKey: `exp-1:${n}`, collection: 'cromeros', ...more })
+
+  const onSale = await live(boss, ofCromeros(5, { price: 3000 }))
+  await live(boss, LOT)
+  const sold = await live(boss, ofCromeros(6))
+  assert.equal((await move(boss, sold, 'sold')).statusCode, 200)
+  const paused = await live(boss, ofCromeros(7))
+  assert.equal((await move(boss, paused, 'paused')).statusCode, 200)
+  const fromJefa = await live(jefa)
+  /* Ana no es admin: la suya queda esperando revisión, y todavía no está a la vista. */
+  const waiting = (await create(ana, ofCromeros(8))).json().id
+  await upload(ana, waiting)
+  assert.equal((await publish(ana, waiting)).json().status, 'pending')
+
+  const forAna = await yo(ana)
+  assert.deepEqual(forAna.marketCards.map((c) => c.id), [fromJefa, onSale], 'lo más nuevo primero')
+  const card = forAna.marketCards[1]
+  assert.deepEqual(Object.keys(card).sort(), ['at', 'cardKey', 'id', 'price'], 'la carta, el precio y desde cuándo: nada de quién vende')
+  assert.equal(card.cardKey, 'exp-1:5')
+  assert.equal(card.price, 3000)
+  assert.ok(Number.isInteger(card.at) && Math.abs((await dbNow()) - card.at) < 120, `desde cuándo está en venta, en segundos: ${card.at}`)
+  assert.equal(forAna.marketSeen, 0, 'una cuenta nueva no vio ningún aviso')
+
+  /* A cada una, sin las suyas. */
+  assert.deepEqual((await yo(boss)).marketCards.map((c) => c.id), [fromJefa])
+  assert.deepEqual((await yo(jefa)).marketCards.map((c) => c.id), [onSale])
+  /* Vencida, deja de estar en venta. */
+  await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE WHERE id = ?', [onSale])
+  assert.deepEqual((await yo(ana)).marketCards.map((c) => c.id), [fromJefa])
+
+  /* «DESDE CUÁNDO» ES DESDE QUE SALIÓ A LA VENTA —cuando se aprobó—, no desde que se creó: una
+     publicación que esperó un día la revisión es NUEVA para quien la ve hoy, y con la fecha de
+     creación no le saltaría el aviso a quien ya vio las de ayer. */
+  await pool.query('UPDATE listing SET created = NOW() - INTERVAL 1 DAY, published = NOW() - INTERVAL 1 DAY WHERE id = ?', [waiting])
+  assert.equal((await app.inject({ method: 'POST', url: `/api/admin/market/listings/${waiting}/approve`, payload: {}, headers: auth(boss) })).statusCode, 200)
+  const approved = (await yo(boss)).marketCards[0]
+  assert.equal(approved.id, waiting, 'recién aprobada, es la más nueva')
+  assert.ok(Math.abs((await dbNow()) - approved.at) < 120, `cuenta desde la aprobación: ${approved.at}`)
+})
+
+test('lo que está en venta sale de la MISMA ventana que el feed: una carta más vieja que las 60 de la lista no cuenta', async () => {
+  await register(BOSS)
+  const ana = await register(ANA)
+  const seller = await idOf(BOSS)
+  /* 61 cartas en venta, cada una un minuto más vieja que la anterior. */
+  for (let i = 0; i < 61; i++)
+    await pool.query(
+      `INSERT INTO listing (usuario_id, kind, title, price, collection, card_key, status, published, expires)
+       VALUES (?, 'card', ?, ?, 'cromeros', ?, 'approved', NOW() - INTERVAL ? MINUTE, NOW() + INTERVAL 30 DAY)`,
+      [seller, `Carta ${i + 1}`, 1000 + i, `exp-1:${i + 1}`, i])
+  const shown = (await feed(ana)).map((l) => l.id)
+  assert.equal(shown.length, 60)
+  assert.deepEqual((await yo(ana)).marketCards.map((c) => c.id), shown, 'las mismas, en el mismo orden')
+})
+
+test('«ya me avisaron» es un instante por cuenta: sube y no baja, no acepta el futuro, y pide sesión', async () => {
+  const ana = await register(ANA)
+  const boss = await register(BOSS)
+  const now = await dbNow()
+  assert.equal((await markSeen(null, now)).statusCode, 401)
+  for (const bad of ['ayer', -5, 0, 1.5, null, undefined])
+    assert.equal((await markSeen(ana, bad)).statusCode, 400, `no es un instante: ${String(bad)}`)
+  assert.equal((await yo(ana)).marketSeen, 0)
+
+  assert.equal((await markSeen(ana, now - 500)).statusCode, 204)
+  assert.equal((await yo(ana)).marketSeen, now - 500)
+  assert.equal((await markSeen(ana, now - 900)).statusCode, 204)
+  assert.equal((await yo(ana)).marketSeen, now - 500, 'uno más viejo no lo baja')
+  /* Mandando un número enorme nadie se da por avisado de lo que todavía no se publicó. */
+  assert.equal((await markSeen(ana, now + 10 * 365 * 86400)).statusCode, 204)
+  const capped = (await yo(ana)).marketSeen
+  assert.ok(capped >= now && capped <= now + 30, `uno futuro queda en «ahora»: ${capped} contra ${now}`)
+  assert.equal((await yo(boss)).marketSeen, 0, 'es de cada cuenta')
+})

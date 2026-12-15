@@ -393,6 +393,58 @@ export async function listListings(pool, store, { viewerId, mine = false, collec
   return withPhotos(pool, store, rows, viewerId, { contact })
 }
 
+/* «SE VENDE UNA CARTA QUE TE FALTA» (2026-12-14). Angel: «estaría bueno que de alguna forma el
+   market te avise cuando alguna carta que te falta se está vendiendo, te moleste».
+
+   EL SERVIDOR NO SABE QUÉ LE FALTA A NADIE, y no tiene que saberlo: qué es un hueco, qué
+   variantes tiene y qué expansión es de qué colección lo dice el catálogo, que vive en el front.
+   Lo que manda —en /api/yo, para no sumar un pedido al arranque— es QUÉ CARTAS ESTÁN EN VENTA:
+   la clave de la carta, el precio y desde cuándo. El front las cruza con la colección.
+
+   Lo que hay que sostener:
+     · ES LA MISMA VENTANA QUE EL FEED: las 60 más nuevas a la vista, y de ésas, las que son una
+       carta del catálogo, siguen en venta (ni vendidas, ni vencidas) y no son de quien pregunta.
+       Con otra ventana, el número del botón «Mercado» y lo que lista la pestaña «Me faltan» no
+       cerrarían entre sí.
+     · NADA DE QUIÉN VENDE: para saber si te falta no hace falta, y esto viaja en cada arranque.
+     · «YA ME AVISARON» ES UN INSTANTE POR CUENTA (`usuario.market_seen`), como el `notice_seen`
+       de los avisos: el de la publicación más nueva que esa persona vio en el cartel. Va en la
+       cuenta y no en el aparato, para que quien lo cerró en el teléfono no lo vuelva a ver en
+       la compu. Es un instante y no un número de publicación porque una publicación sale a la
+       venta cuando se APRUEBA, no cuando se crea: la 30 puede aparecer después que la 31. */
+export async function cardsOnSaleFor(pool, userId) {
+  const [[rows], [[me]]] = await Promise.all([
+    pool.query(
+      `SELECT w.id, w.card_key, w.price, w.at
+         FROM (SELECT l.id, l.usuario_id, l.kind, l.card_key, l.status, l.price,
+                      UNIX_TIMESTAMP(COALESCE(l.published, l.created)) at
+                 FROM listing l
+                WHERE ${ON_VIEW}
+                ORDER BY COALESCE(l.published, l.created) DESC, l.id DESC LIMIT ${FEED_LIMIT}) w
+        WHERE w.kind = 'card' AND w.card_key IS NOT NULL AND w.status = 'approved' AND w.usuario_id <> ?
+        ORDER BY w.at DESC, w.id DESC`,
+      [userId]
+    ),
+    pool.query('SELECT market_seen FROM usuario WHERE id = ?', [userId]),
+  ])
+  return {
+    cards: rows.map((r) => ({ id: r.id, cardKey: r.card_key, price: r.price, at: Number(r.at) })),
+    seen: Number(me?.market_seen) || 0,
+  }
+}
+
+/* Cerrar el cartel. `GREATEST` para que un instante más viejo no «des-avise», y `LEAST` contra
+   el reloj de la base para que nadie se dé por avisado de lo que todavía no se publicó
+   mandando un número enorme. */
+export async function markMarketSeen(pool, userId, at) {
+  if (!Number.isSafeInteger(at) || at < 1) return false
+  await pool.query(
+    'UPDATE usuario SET market_seen = GREATEST(market_seen, LEAST(?, UNIX_TIMESTAMP())) WHERE id = ?',
+    [at, userId]
+  )
+  return true
+}
+
 /* UNA SOLA, POR SU NÚMERO (2026-12-02). Hace falta desde que las publicaciones se comparten:
    quien llega por un enlace cae en `#mercado/p/12`, y esa publicación puede no estar entre las
    60 más nuevas que trae el feed —o ser propia y estar pausada—. La ve quien podría verla

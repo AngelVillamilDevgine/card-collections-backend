@@ -15,7 +15,7 @@ import { validateNotice, noticeFor, markNoticeSeen, publishNotice, repeatNotice,
 import {
   validateListing, createListing, addPhoto, removePhoto, publishListing, setListingStatus, deleteListing,
   listListings, listPendingListings, moderateListing, findListing, listPublicListings, findPublicListing,
-  shareOf, countPending, PHOTO_MAX_BYTES,
+  shareOf, countPending, cardsOnSaleFor, markMarketSeen, PHOTO_MAX_BYTES,
 } from './market.js'
 import { createPhotoStore, readPhotoConfig } from './photos.js'
 import { readCollection, saveCard, saveCards, replaceCollection, validateCard, validateBatch, validateReplacement, isValidCardKey } from './collection.js'
@@ -404,6 +404,11 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
     /* El aviso que a esta cuenta le falta ver (notices.js). Viaja acá para no sumar un
        pedido al arranque, y con el mismo criterio que la salud: si falla, la app entra igual. */
     const notice = await noticeFor(pool, request.user.id).catch(() => null)
+    const market = canUseMarket(request.user.usuario)
+    /* Las cartas que están en venta, para que el front diga cuáles le faltan a esta cuenta, y
+       hasta cuándo ya se le avisó (market.js, `cardsOnSaleFor`). Con el mismo criterio que el
+       aviso: si la consulta falla, la app entra igual, sin ese cartel. */
+    const onSale = market ? await cardsOnSaleFor(pool, request.user.id).catch(() => null) : null
     return {
       usuario: request.user.usuario,
       admin,
@@ -417,7 +422,8 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
       /* SI ESTA CUENTA PUEDE USAR EL MERCADO. Desde el 2026-12-02, todas (está en beta). Lo
          decide el servidor y no el front: mientras estuvo en construcción era sólo el admin,
          y abrirlo fue cambiar `canUseMarket`, sin tocar el front. */
-      market: canUseMarket(request.user.usuario),
+      market,
+      ...(onSale ? { marketCards: onSale.cards, marketSeen: onSale.seen } : {}),
       /* Si la consulta falla, la app tiene que andar igual: un aviso que no se puede leer
          no puede ser motivo de que no entres a tus cartas. */
       ...(admin ? { salud: await readHealth(pool).catch(() => null) } : {}),
@@ -544,6 +550,15 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
     if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
     const result = await setListingStatus(pool, request.user.id, request.params.id, request.body?.status)
     return sendResult(reply, result, { status: result.status })
+  })
+
+  /* Cerrar el cartel de «se vende una carta que te falta»: queda anotado en la cuenta hasta
+     cuándo se le avisó, y lo que ya vio no vuelve a salir en ningún aparato. */
+  app.post('/api/market/seen', { preHandler: requireSession }, async (request, reply) => {
+    if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
+    if (!(await markMarketSeen(pool, request.user.id, request.body?.at)))
+      return reply.code(400).send({ error: 'Falta decir hasta cuándo.' })
+    return reply.code(204).send()
   })
 
   app.delete('/api/market/listings/:id', { preHandler: requireSession }, async (request, reply) => {

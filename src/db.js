@@ -35,6 +35,9 @@ const TABLE_DEFINITIONS = [
      signup_from VARCHAR(16)  NULL,
      -- El id del último aviso que esta cuenta cerró. Ver notices.js y addNoticeSeen().
      notice_seen INT UNSIGNED NOT NULL DEFAULT 0,
+     -- Hasta cuándo ya se le avisó de cartas en venta que le faltan: el instante (en segundos)
+     -- de la publicación más nueva que vio en ese cartel. Ver market.js y addMarketSeen().
+     market_seen INT UNSIGNED NOT NULL DEFAULT 0,
      UNIQUE KEY usuario_unico (usuario),
      KEY alta_por_conexion (signup_net, creado)
    ) ${TABLE_OPTIONS}`,
@@ -313,7 +316,21 @@ export async function prepareSchema(pool) {
   await addNoticeSeen(pool)
   await addSignupFrom(pool)
   await addVisitDetail(pool)
+  await addMarketSeen(pool)
   await seedVisits(pool)
+}
+
+/* Hasta cuándo se le avisó a cada cuenta de las cartas en venta que le faltan (2026-12-14).
+   Migración aparte y no sólo en el CREATE, por lo de siempre: CREATE TABLE IF NOT EXISTS no
+   toca una tabla que ya existe. Con DEFAULT 0 —«nunca se le avisó»—, para que la versión
+   vieja, que convive con la nueva en el deploy, siga insertando sin nombrarla. */
+async function addMarketSeen(pool) {
+  const [rows] = await pool.query(
+    `SELECT 1 FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'usuario' AND COLUMN_NAME = 'market_seen'`
+  )
+  if (!rows.length)
+    await pool.query('ALTER TABLE usuario ADD COLUMN market_seen INT UNSIGNED NOT NULL DEFAULT 0')
 }
 
 /* Por qué camino llegó cada alta (2026-12-14): el panel dividía «Registros» por los clicks a
