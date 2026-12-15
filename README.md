@@ -42,13 +42,14 @@ token, nunca de la URL: no hay forma de pedir la colección de otro.
 | `GET` `POST` | `/api/admin/notices` | los avisos para todos: listar y publicar. `POST …/:id/repeat` lo muestra de nuevo y `POST …/:id/off` lo apaga. Sólo admin |
 | `GET` `POST` | `/api/market/listings` | el feed del Mercado (`?collection=&kind=&mine=1`, y `?seller=<número>` para el catálogo de un vendedor) y crear un borrador |
 | `GET` | `/api/market/listings/:id` | una sola, por su número: a donde llega quien abre un enlace compartido |
+| `PUT` | `/api/market/listings/:id` | **editarla**: los mismos campos que al crearla, y contesta cómo quedó. Sólo su dueño, y sólo mientras está viva (borrador, en revisión, publicada o pausada) |
 | `GET` | `/api/market/public/listings` | **sin sesión**: el feed de lo que está a la vista —lo publicado y vigente, y lo vendido— (`?collection=&kind=&seller=`). Del vendedor, su número, el nombre de pila y la provincia; **el WhatsApp no viaja** |
 | `GET` | `/api/market/public/listings/:id` | **sin sesión**: una que está a la vista, por su número, con lo mismo. Lo que no, 404 |
 | `GET` | `/api/market/share/:id` | **sin sesión**: título, precio, portada y si ya se vendió (`sold`) de una que está a la vista, para armar la vista previa al compartirla. Nada del vendedor |
-| `POST` | `/api/market/listings/:id/photos` | una foto, como la imagen pelada (`Content-Type: image/jpeg`). Hasta 4 |
+| `POST` | `/api/market/listings/:id/photos` | una foto, como la imagen pelada (`Content-Type: image/jpeg`). Hasta 4; también a una que ya salió, mientras se pueda editar |
 | `POST` | `/api/market/listings/:id/publish` | de borrador a revisión; la de un admin sale aprobada |
 | `POST` | `/api/market/listings/:id/status` | `{status}` — pausar, volver a publicar o dar por vendida (que es final: una vendida sólo se borra) |
-| `DELETE` | `/api/market/listings/:id` | borrarla, con sus fotos (y `…/photos/:photoId`, una foto de un borrador) |
+| `DELETE` | `/api/market/listings/:id` | borrarla, con sus fotos (y `…/photos/:photoId`, una sola foto: a una que ya salió del borrador no se le saca la última) |
 | `GET` | `/api/admin/market/pending` | lo que espera revisión. `POST /api/admin/market/listings/:id/approve` o `…/reject` decide. Sólo admin |
 | `POST` | `/api/pulse` | contadores anónimos de la puerta de entrada; contesta 204 siempre |
 | `POST` | `/api/uses` | la tanda de toques de los botones: `{"zona.boton": veces}`. Con sesión; contesta 204 siempre y no cuenta como visita del día |
@@ -76,6 +77,19 @@ lo aprobado, **más lo vendido**. Una publicación dada por vendida sigue salien
 el feed, en el catálogo de su vendedor, por su número y sin sesión, con `status: 'sold'` —el
 front le pone el cartel «Vendido»—: se va cuando su dueño la borra. Una pausada o una que
 espera revisión siguen sin verse. La tarjeta de compartir lo dice en `sold`.
+
+**Una publicación se edita, y editar no saltea la revisión** (2026-12-15). `PUT
+/api/market/listings/:id` (`updateListing`, en `src/market.js`) cambia lo que se cargó al
+crearla; el tipo —carta, lote o sellado— no se cambia. Se puede mientras está viva: una
+vendida o una que no se aprobó ya no se editan. **A una cuenta común, cambiar lo que se
+revisó —el título, la descripción, la colección, la carta o su estado— o agregar una foto
+devuelve la publicación a revisión** si estaba publicada o pausada, y deja de verse hasta que
+un admin la apruebe de nuevo. Cambiar el precio o «negociable», o sacar una foto, no. La de un
+admin no vuelve a revisión nunca, y una que ya esperaba revisión o un borrador se quedan como
+estaban. Editar no toca la fecha de publicación (`published`): no la sube en el feed ni vuelve
+a avisarle a nadie; la que pasó por revisión otra vez sí sale con la fecha del día en que se
+aprueba. Y una publicación que ya salió del borrador no puede quedarse sin fotos: sacar la
+última contesta 400.
 
 **Nada vence** (2026-12-14). Una publicación sigue a la vista hasta que su dueño la pausa, la
 vende o la borra. Hasta ese día se dejaba de mostrar a los 30 días, hasta que la renovaran. La

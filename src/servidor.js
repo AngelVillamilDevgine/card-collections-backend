@@ -13,7 +13,7 @@ import {
 import { validateProfile, readProfile, saveProfile } from './profile.js'
 import { validateNotice, noticeFor, markNoticeSeen, publishNotice, repeatNotice, turnOffNotice, listNotices } from './notices.js'
 import {
-  validateListing, createListing, addPhoto, removePhoto, publishListing, setListingStatus, deleteListing,
+  validateListing, createListing, updateListing, addPhoto, removePhoto, publishListing, setListingStatus, deleteListing,
   pageOfListings, listPendingListings, moderateListing, findListing, pageOfPublicListings, findPublicListing,
   shareOf, countPending, cardsOnSaleFor, markMarketSeen, PHOTO_MAX_BYTES,
 } from './market.js'
@@ -526,12 +526,26 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
   app.post('/api/market/listings/:id/photos', { onRequest: requireSession }, async (request, reply) => {
     if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
     if (!Buffer.isBuffer(request.body)) return reply.code(400).send({ error: 'Mandá la foto como imagen.' })
-    const result = await addPhoto(pool, photoStore, request.user.id, request.params.id, request.body)
+    const result = await addPhoto(pool, photoStore, request.user.id, request.params.id, request.body, { autoApprove: isAdmin(request.user.usuario) })
     /* El techo del bucket cortó una subida: que quede en el log, además del aviso del panel. */
     if (result.code === 'storage') request.log.warn({ by: request.user.usuario }, 'las fotos llegaron al techo: subida rechazada')
     if (result.code === 'uploads' || result.code === 'uploads-day')
       request.log.warn({ by: request.user.usuario, code: result.code }, 'tope diario de subidas: subida rechazada')
     return sendResult(reply, result, { photo: result.photo })
+  })
+
+  /* EDITAR (2026-12-15): los mismos datos que al crear, con las mismas reglas. Contesta la
+     publicación como quedó —con su estado: la de una cuenta común puede haber vuelto a
+     revisión, ver `updateListing`—. El dueño sale del token, como siempre. */
+  app.put('/api/market/listings/:id', { preHandler: requireSession }, async (request, reply) => {
+    if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
+    const { data, error } = validateListing(request.body)
+    if (error) return reply.code(400).send({ error })
+    const admin = isAdmin(request.user.usuario)
+    const result = await updateListing(pool, request.user.id, request.params.id, data, { autoApprove: admin })
+    if (result.error) return sendResult(reply, result)
+    const listing = await findListing(pool, photoStore, result.id, { viewerId: request.user.id, admin })
+    return listing ? { listing } : reply.callNotFound()
   })
 
   app.delete('/api/market/listings/:id/photos/:photoId', { preHandler: requireSession }, async (request, reply) => {

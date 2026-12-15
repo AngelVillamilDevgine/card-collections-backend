@@ -235,13 +235,68 @@ async function ownListing(pool, userId, listingId) {
 
 const NOT_FOUND = { error: 'Esa publicación no existe.', status: 404 }
 
+/* EDITAR (2026-12-15). Angel: «poné que se pueda editar una publicación». Hasta ese día, para
+   cambiar un precio había que borrarla y crearla de nuevo, con sus fotos.
+
+   SE EDITA MIENTRAS ESTÁ VIVA: borrador, en revisión, publicada o pausada. Una vendida es un
+   estado final, y una que no se aprobó se borra (como antes). Se cambia todo menos el TIPO:
+   de carta a lote es otra publicación.
+
+   EDITAR NO PUEDE SALTEAR LA REVISIÓN. Las publicaciones de una cuenta común las aprueba Angel
+   a mano («yo tengo que aprobar a mano las publicaciones por ahora»); si después pudieran
+   cambiar libremente, aprobar una no querría decir nada: alcanzaba con publicar algo inocente y
+   editarlo. Así que lo que él miró no cambia sin que lo vuelva a mirar:
+     · `REVIEWED_FIELDS`: el título, la descripción, la colección, la carta y su estado. Si
+       alguno cambia en una publicada o en una pausada, queda EN REVISIÓN —fuera del feed—
+       hasta que se apruebe. (La pausada también: si no, pausar, editar y retomar la saltearía.)
+     · una FOTO NUEVA, lo mismo (`addPhoto`).
+     · EL PRECIO y «negociable» NO: es el cambio de todos los días, y un número no trae nada
+       que revisar. Sacar una foto tampoco: no agrega nada.
+   La de un admin no pasa por revisión (`autoApprove`), igual que al publicar. Y lo que ya
+   estaba en revisión, o es un borrador, se queda donde estaba.
+
+   Editar NO toca `published`: no es publicarla de nuevo, así que no sube en el feed ni vuelve a
+   avisarle a nadie. (Si pasa por revisión, al aprobarla sí lleva la fecha de ese momento: es
+   desde cuándo está a la vista así.) */
+const EDITABLE = ['draft', 'pending', 'approved', 'paused']
+const REVIEWED_FIELDS = ['title', 'description', 'collection', 'card_key', 'card_condition']
+const NOT_EDITABLE = { error: 'Esta publicación ya no se puede editar.' }
+/* A revisión va lo que estaba A LA VISTA o podía volver a estarlo sin pasar por nadie. En SQL
+   y no en una cuenta de acá, para que no dependa de un estado leído un instante antes. */
+const BACK_TO_REVIEW = `status = IF(status IN ('approved', 'paused'), 'pending', status)`
+
+export async function updateListing(pool, userId, listingId, data, { autoApprove = false } = {}) {
+  const id = Number(listingId)
+  if (!Number.isInteger(id) || id < 1) return NOT_FOUND
+  const [rows] = await pool.query(
+    'SELECT id, status, kind, title, description, collection, card_key, card_condition FROM listing WHERE id = ? AND usuario_id = ?',
+    [id, userId]
+  )
+  const listing = rows[0]
+  if (!listing) return NOT_FOUND
+  if (!EDITABLE.includes(listing.status)) return NOT_EDITABLE
+  if (data.kind !== listing.kind) return { error: 'El tipo de una publicación no se cambia: para eso, borrala y creala de nuevo.' }
+  const reviewedChanged = REVIEWED_FIELDS.some((field) => (listing[field] ?? null) !== (data[field] ?? null))
+  await pool.query(
+    `UPDATE listing SET title = ?, description = ?, price = ?, negotiable = ?, collection = ?, card_key = ?, card_condition = ?
+            ${reviewedChanged && !autoApprove ? `, ${BACK_TO_REVIEW}` : ''}
+      WHERE id = ? AND usuario_id = ? AND status IN (?)`,
+    [data.title, data.description, data.price, data.negotiable ? 1 : 0, data.collection, data.card_key, data.card_condition, id, userId, EDITABLE]
+  )
+  return { id }
+}
+
 /* Los tres techos se inyectan para poder probarlos sin subir ocho gigas ni tres mil fotos. */
+/* LAS FOTOS SE CAMBIAN MIENTRAS LA PUBLICACIÓN SE PUEDE EDITAR (2026-12-15); hasta ese día,
+   sólo en el borrador. Una foto NUEVA en una publicada o pausada de una cuenta común la deja en
+   revisión (ver `updateListing`): nadie la miró. */
 export async function addPhoto(pool, store, userId, listingId, buffer, {
   storageLimit = STORAGE_LIMIT_BYTES, perAccount = UPLOADS_PER_ACCOUNT_PER_DAY, perDay = UPLOADS_PER_DAY,
+  autoApprove = false,
 } = {}) {
   const listing = await ownListing(pool, userId, listingId)
   if (!listing) return NOT_FOUND
-  if (listing.status !== 'draft') return { error: 'A una publicación que ya salió no se le cambian las fotos.' }
+  if (!EDITABLE.includes(listing.status)) return NOT_EDITABLE
   if (!store) return { error: 'Todavía no se pueden subir fotos.', status: 503 }
   const image = sniffImage(buffer)
   if (!image) return { error: 'Eso no es una foto: tiene que ser JPG, PNG o WebP.' }
@@ -261,6 +316,10 @@ export async function addPhoto(pool, store, userId, listingId, buffer, {
      siempre, y nadie adivina la de un borrador recorriendo números. */
   const objectKey = `p/${listing.id}/${crypto.randomBytes(8).toString('hex')}.${image.ext}`
   await store.put(objectKey, buffer, image.type)
+  /* A REVISIÓN ANTES DE ANOTAR LA FOTO, no después: hasta que tiene su fila la foto no se ve en
+     ningún lado, así que con este orden no hay un instante con una foto sin revisar a la vista.
+     (Si la fila después no entra, queda en revisión sin foto nueva: es el lado inofensivo.) */
+  if (!autoApprove) await pool.query(`UPDATE listing SET ${BACK_TO_REVIEW} WHERE id = ?`, [listing.id])
   /* SI LA FILA NO ENTRA, LA FOTO SE SACA DEL BUCKET. Pasa cuando la publicación se borra
      mientras la foto viaja: ya no hay de qué colgarla. Sin esto el archivo quedaba arriba para
      siempre y SIN fila, o sea ocupando lugar que el techo de 8 GB no cuenta — y repitiéndolo a
@@ -286,12 +345,21 @@ export async function addPhoto(pool, store, userId, listingId, buffer, {
   return { photo: { id: r.insertId, url: store.urlOf(objectKey) } }
 }
 
+/* Sacar una foto no pasa por revisión —no agrega nada que mirar—, pero UNA QUE YA SALIÓ NO SE
+   QUEDA SIN FOTOS: publicar exige al menos una, y sacarlas después sería la forma de saltearlo.
+   El borrador sí puede quedar vacío (no se puede publicar hasta que tenga una). Es «cuento y
+   después borro»: dos pedidos a la vez podrían sacar las dos últimas, y lo único que pasa es
+   que esa publicación se ve con el dibujo del Mercado en lugar de su foto. */
 export async function removePhoto(pool, store, userId, listingId, photoId) {
   const listing = await ownListing(pool, userId, listingId)
   if (!listing) return NOT_FOUND
-  if (listing.status !== 'draft') return { error: 'A una publicación que ya salió no se le cambian las fotos.' }
+  if (!EDITABLE.includes(listing.status)) return NOT_EDITABLE
   const [rows] = await pool.query('SELECT id, object_key FROM listing_photo WHERE id = ? AND listing_id = ?', [Number(photoId) || 0, listing.id])
   if (!rows.length) return NOT_FOUND
+  if (listing.status !== 'draft') {
+    const [[{ n }]] = await pool.query('SELECT COUNT(*) n FROM listing_photo WHERE listing_id = ?', [listing.id])
+    if (Number(n) <= 1) return { error: 'Una publicación tiene que tener al menos una foto: agregá otra antes de sacar ésta.' }
+  }
   await pool.query('DELETE FROM listing_photo WHERE id = ?', [rows[0].id])
   /* La fila primero: si el borrado en R2 falla queda un archivo suelto que nadie ve, que es
      mejor que una foto en la publicación que apunta a un archivo que ya no está. */

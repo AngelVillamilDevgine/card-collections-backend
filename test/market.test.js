@@ -264,17 +264,6 @@ test('una foto se puede sacar del borrador, y se va también del almacén', asyn
   assert.equal(stored.size, 0)
 })
 
-test('a una publicación que ya salió no se le cambian las fotos', async () => {
-  const boss = await register(BOSS)
-  await withProfile(boss)
-  const id = await live(boss)
-  assert.equal((await upload(boss, id)).statusCode, 400)
-  const photoId = (await feed(boss))[0].photos[0].id
-  const r = await app.inject({ method: 'DELETE', url: `/api/market/listings/${id}/photos/${photoId}`, headers: auth(boss) })
-  assert.equal(r.statusCode, 400)
-  assert.equal(stored.size, 1)
-})
-
 // ------------------------------------------------------------ de quién es cada una
 
 test('LA OTRA IMPORTANTE: nadie toca la publicación de otro, aunque también pueda usar el mercado', async () => {
@@ -422,6 +411,264 @@ test('el admin puede borrar la publicación de cualquiera: es su herramienta de 
   assert.equal(r.statusCode, 200)
   assert.equal((await feed(boss)).length, 0)
   assert.equal(stored.size, 0)
+})
+
+// ------------------------------------------------------------ editar
+
+/* EDITAR (2026-12-15). Angel: «poné que se pueda editar una publicación». Hasta ese día, para
+   cambiar un precio había que borrarla y crearla de nuevo, con sus fotos.
+
+   Se edita todo menos el TIPO (de carta a lote es otra publicación), con las mismas reglas que
+   al crear, y sólo mientras está viva: borrador, en revisión, publicada o pausada. Una vendida o
+   una que no se aprobó, no.
+
+   LO QUE NO PUEDE PASAR DE REBOTE ES QUE EDITAR SALTEE LA REVISIÓN. Las publicaciones de una
+   cuenta común las aprueba Angel a mano; si después pudieran cambiar libremente, aprobar una no
+   querría decir nada. Así que lo que él miró —el título, la descripción, la carta, su estado, la
+   colección, y cada foto— no cambia sin que lo vuelva a mirar: esa edición la deja en revisión,
+   fuera del feed, hasta que la apruebe. El PRECIO y «negociable» no: es el cambio de todos los
+   días y un número no trae nada que revisar. Sacar una foto tampoco: no agrega nada. La de un
+   admin no pasa por revisión, igual que al publicar. */
+const CROMEROS_CARD = { kind: 'card', title: 'Carta 5 · Expansión 1 · Cromeros', description: 'Sin detalles.', price: 500, negotiable: false, collection: 'cromeros', cardKey: 'exp-1:5', condition: 'bien' }
+const EDITED = { kind: 'card', title: '1090 Azul hielo · Guerreros Legendarios 1', description: 'Con un doblez en la esquina.', price: 9000, negotiable: false, collection: 'leyenda', cardKey: 'ley-gl1-azh:1090' }
+const edit = (token, id, payload) => app.inject({ method: 'PUT', url: `/api/market/listings/${id}`, payload, headers: token ? auth(token) : {} })
+const dropPhoto = (token, id, photoId) => app.inject({ method: 'DELETE', url: `/api/market/listings/${id}/photos/${photoId}`, headers: auth(token) })
+const one = async (token, id) => (await app.inject({ method: 'GET', url: `/api/market/listings/${id}`, headers: auth(token) })).json().listing
+const approve = (admin, id) => app.inject({ method: 'POST', url: `/api/admin/market/listings/${id}/approve`, headers: auth(admin) })
+const setStatus = (token, id, status) => app.inject({ method: 'POST', url: `/api/market/listings/${id}/status`, payload: { status }, headers: auth(token) })
+const pendingOf = async (admin) => (await app.inject({ method: 'GET', url: '/api/admin/market/pending', headers: auth(admin) })).json().listings
+/* Una publicación de una cuenta COMÚN, ya aprobada por el admin. */
+const approvedOf = async (token, admin, payload = CARD, photos = 1) => {
+  const id = (await create(token, payload)).json().id
+  for (let i = 0; i < photos; i++) assert.equal((await upload(token, id)).statusCode, 200)
+  assert.equal((await publish(token, id)).json().status, 'pending')
+  assert.equal((await approve(admin, id)).statusCode, 200)
+  return id
+}
+
+test('editar cambia lo que se ve y deja lo demás como estaba: el estado, la fecha, el lugar en el feed y las fotos', async () => {
+  const boss = await register(BOSS)
+  await withProfile(boss)
+  const id = await live(boss)
+  const newer = await live(boss, LOT)
+  /* Publicada hace tres días: si editar le pusiera la fecha de ahora, se nota. */
+  await pool.query('UPDATE listing SET published = NOW() - INTERVAL 3 DAY WHERE id = ?', [id])
+  const before = await one(boss, id)
+  const r = await edit(boss, id, EDITED)
+  assert.equal(r.statusCode, 200, r.body)
+  const after = r.json().listing
+  assert.deepEqual(
+    { title: after.title, description: after.description, price: after.price, negotiable: after.negotiable, collection: after.collection, cardKey: after.cardKey, condition: after.condition },
+    { title: EDITED.title, description: EDITED.description, price: 9000, negotiable: false, collection: 'leyenda', cardKey: 'ley-gl1-azh:1090', condition: null }
+  )
+  assert.equal(after.status, 'approved', 'la de un admin no pasa por revisión, igual que al publicar')
+  assert.equal(after.published, before.published, 'editar no la publica de nuevo: sigue con su fecha')
+  assert.deepEqual(after.photos, before.photos)
+  assert.equal(after.mine, true)
+  assert.deepEqual((await feed(boss)).map((l) => l.id), [newer, id], 'y sigue en su lugar del feed')
+  assert.deepEqual(await one(boss, id), after, 'lo que contesta es lo que quedó guardado')
+  /* Una carta de un álbum con estado: el estado también se cambia. */
+  const withState = await edit(boss, id, { ...CROMEROS_CARD, condition: 'perfecta' })
+  assert.equal(withState.json().listing.condition, 'perfecta')
+  assert.equal(withState.json().listing.cardKey, 'exp-1:5')
+})
+
+test('lo que no vale al crear tampoco vale al editar, y no cambia nada; el tipo no se cambia', async () => {
+  const boss = await register(BOSS)
+  await withProfile(boss)
+  const id = await live(boss)
+  const before = await one(boss, id)
+  for (const [bad, why] of [
+    [{ ...EDITED, price: 0 }, 'sin precio'],
+    [{ ...EDITED, title: '   ' }, 'sin título'],
+    [{ ...EDITED, cardKey: 'esto no es una clave' }, 'una carta que no es'],
+    [{ ...EDITED, description: 'x'.repeat(1001) }, 'una descripción de más'],
+    [{ ...EDITED, kind: 'cualquiera' }, 'un tipo que no existe'],
+    [LOT, 'de carta a lote'],
+    [null, 'sin cuerpo'],
+  ]) {
+    const r = await edit(boss, id, bad)
+    assert.equal(r.statusCode, 400, why)
+    assert.ok(r.json().error, why)
+  }
+  assert.match((await edit(boss, id, LOT)).json().error, /tipo/)
+  assert.deepEqual(await one(boss, id), before)
+  assert.equal((await edit(boss, 'abc', EDITED)).statusCode, 404)
+  assert.equal((await edit(boss, 999999999, EDITED)).statusCode, 404)
+})
+
+test('LA OTRA IMPORTANTE, al editar: nadie edita la publicación de otro, ni sin sesión', async () => {
+  const boss = await register(BOSS)
+  const jefa = await register(JEFA)
+  const ana = await register(ANA)
+  await withProfile(boss)
+  const id = await live(boss)
+  const before = await one(boss, id)
+  assert.equal((await edit(jefa, id, EDITED)).statusCode, 404, 'ni otro admin: editar es del dueño')
+  assert.equal((await edit(ana, id, EDITED)).statusCode, 404)
+  assert.equal((await edit(null, id, EDITED)).statusCode, 401)
+  assert.equal((await dropPhoto(ana, id, before.photos[0].id)).statusCode, 404, 'ni le saca una foto')
+  assert.equal((await upload(ana, id)).statusCode, 404, 'ni le agrega una')
+  assert.deepEqual(await one(boss, id), before)
+  assert.equal(stored.size, 1)
+})
+
+test('una cuenta común: cambiar el precio no pasa por revisión; cambiar lo que se revisó la manda de nuevo', async () => {
+  const boss = await register(BOSS)
+  const ana = await register(ANA)
+  await withProfile(ana)
+  const id = await approvedOf(ana, boss, CROMEROS_CARD)
+  const base = { ...CROMEROS_CARD, price: 300, negotiable: true }
+  /* El precio y «negociable»: sigue publicada y a la vista, con lo nuevo. */
+  const cheaper = await edit(ana, id, base)
+  assert.equal(cheaper.statusCode, 200, cheaper.body)
+  assert.equal(cheaper.json().listing.status, 'approved')
+  assert.deepEqual((await feed(boss)).map((l) => [l.id, l.price, l.negotiable]), [[id, 300, true]])
+  /* Mandar lo mismo no cambia nada, ni la manda a revisión. */
+  assert.equal((await edit(ana, id, base)).json().listing.status, 'approved')
+  assert.equal((await yo(boss)).marketPending, 0)
+  /* Cada cosa que el admin miró al aprobar: si cambia, la vuelve a mirar. */
+  for (const [change, what] of [
+    [{ title: 'Carta 5 · Expansión 1' }, 'el título'],
+    [{ description: 'Ahora con otra descripción.' }, 'la descripción'],
+    [{ cardKey: 'exp-1:6' }, 'la carta'],
+    [{ condition: 'perfecta' }, 'el estado de la carta'],
+    [{ collection: 'leyenda' }, 'la colección'],
+  ]) {
+    Object.assign(base, change)
+    const r = await edit(ana, id, base)
+    assert.equal(r.statusCode, 200, what)
+    assert.equal(r.json().listing.status, 'pending', `cambió ${what}: vuelve a revisión`)
+    assert.deepEqual(await feed(boss), [], `cambió ${what}: sale del feed hasta que se apruebe`)
+    assert.equal((await yo(boss)).marketPending, 1, 'y el admin se entera')
+    assert.equal((await approve(boss, id)).statusCode, 200)
+    assert.equal((await feed(boss)).length, 1)
+  }
+  /* Lo que el admin revisa es lo NUEVO. */
+  await edit(ana, id, { ...base, description: 'La versión que hay que mirar.' })
+  const waiting = await pendingOf(boss)
+  assert.deepEqual(waiting.map((l) => [l.id, l.description, l.title]), [[id, 'La versión que hay que mirar.', 'Carta 5 · Expansión 1']])
+})
+
+test('pausada y editada por una cuenta común también vuelve a revisión: si no, pausar, editar y retomar la saltearía', async () => {
+  const boss = await register(BOSS)
+  const ana = await register(ANA)
+  await withProfile(ana)
+  const id = await approvedOf(ana, boss, CROMEROS_CARD)
+  assert.equal((await setStatus(ana, id, 'paused')).statusCode, 200)
+  assert.equal((await edit(ana, id, { ...CROMEROS_CARD, price: 450 })).json().listing.status, 'paused', 'el precio solo no la mueve de donde está')
+  assert.equal((await edit(ana, id, { ...CROMEROS_CARD, price: 450, description: 'Otra cosa.' })).json().listing.status, 'pending')
+  assert.equal((await setStatus(ana, id, 'approved')).statusCode, 400, 'y ya no se retoma sola: espera revisión')
+  assert.deepEqual(await feed(boss), [])
+  /* La de un admin, pausada, sigue pausada. */
+  await withProfile(boss)
+  const own = await live(boss)
+  await setStatus(boss, own, 'paused')
+  assert.equal((await edit(boss, own, EDITED)).json().listing.status, 'paused')
+})
+
+test('en revisión se corrige y sigue en revisión; un borrador se edita y sigue siendo un borrador', async () => {
+  const boss = await register(BOSS)
+  const ana = await register(ANA)
+  await withProfile(ana)
+  const waiting = (await create(ana, CROMEROS_CARD)).json().id
+  await upload(ana, waiting)
+  assert.equal((await publish(ana, waiting)).json().status, 'pending')
+  const fixed = await edit(ana, waiting, { ...CROMEROS_CARD, description: 'Corregida antes de que la miren.', price: 700 })
+  assert.equal(fixed.json().listing.status, 'pending')
+  assert.deepEqual((await pendingOf(boss)).map((l) => [l.id, l.description, l.price]), [[waiting, 'Corregida antes de que la miren.', 700]])
+
+  const draft = (await create(ana, LOT)).json().id
+  const r = await edit(ana, draft, { ...LOT, title: 'Lote de 60 repetidas', price: 12000 })
+  assert.equal(r.statusCode, 200, r.body)
+  assert.deepEqual([r.json().listing.status, r.json().listing.title, r.json().listing.price], ['draft', 'Lote de 60 repetidas', 12000])
+  assert.deepEqual(await feed(boss), [], 'ni una ni otra están a la vista')
+})
+
+test('una vendida o una que no se aprobó ya no se editan, ni se les tocan las fotos', async () => {
+  const boss = await register(BOSS)
+  const ana = await register(ANA)
+  await withProfile(boss); await withProfile(ana)
+  /* CON DOS FOTOS CADA UNA: con una sola, sacarla la frenaría la regla de «la última no» y el
+     test no vería si el estado dejó de frenarla. */
+  const sold = await live(boss)
+  assert.equal((await upload(boss, sold)).statusCode, 200)
+  await setStatus(boss, sold, 'sold')
+  const rejected = (await create(ana, CROMEROS_CARD)).json().id
+  await upload(ana, rejected)
+  await upload(ana, rejected)
+  await publish(ana, rejected)
+  assert.equal((await app.inject({ method: 'POST', url: `/api/admin/market/listings/${rejected}/reject`, headers: auth(boss) })).statusCode, 200)
+  for (const [token, id, what] of [[boss, sold, 'vendida'], [ana, rejected, 'no aprobada']]) {
+    const before = await one(token, id)
+    const r = await edit(token, id, id === sold ? EDITED : { ...CROMEROS_CARD, price: 1 })
+    assert.equal(r.statusCode, 400, what)
+    assert.match(r.json().error, /ya no se puede editar/, what)
+    assert.equal(before.photos.length, 2)
+    const added = await upload(token, id)
+    assert.equal(added.statusCode, 400, `${what}: no se le agrega una foto`)
+    assert.match(added.json().error, /ya no se puede editar/, what)
+    const dropped = await dropPhoto(token, id, before.photos[0].id)
+    assert.equal(dropped.statusCode, 400, `${what}: no se le saca`)
+    assert.match(dropped.json().error, /ya no se puede editar/, what)
+    assert.deepEqual(await one(token, id), before, what)
+  }
+  assert.equal(stored.size, 4)
+})
+
+test(`las fotos de una que ya salió: se agregan hasta ${MAX_PHOTOS} y se sacan, pero nunca la última`, async () => {
+  const boss = await register(BOSS)
+  await withProfile(boss)
+  const id = await live(boss)
+  for (let n = 2; n <= MAX_PHOTOS; n++) assert.equal((await upload(boss, id)).statusCode, 200, `la foto ${n}`)
+  assert.equal((await upload(boss, id)).statusCode, 400, 'la que sobra no entra')
+  let listing = await one(boss, id)
+  assert.equal(listing.photos.length, MAX_PHOTOS)
+  assert.equal(listing.status, 'approved')
+  assert.equal(stored.size, MAX_PHOTOS)
+  /* Sacar la primera: la portada pasa a ser la que seguía. */
+  const [cover, next] = listing.photos
+  assert.equal((await dropPhoto(boss, id, cover.id)).statusCode, 200)
+  listing = await one(boss, id)
+  assert.deepEqual([listing.photos.length, listing.photos[0].id, stored.size], [MAX_PHOTOS - 1, next.id, MAX_PHOTOS - 1])
+  while (listing.photos.length > 1) {
+    assert.equal((await dropPhoto(boss, id, listing.photos.at(-1).id)).statusCode, 200)
+    listing = await one(boss, id)
+  }
+  /* LA ÚLTIMA NO: una publicación que salió no se queda sin foto. */
+  const last = await dropPhoto(boss, id, listing.photos[0].id)
+  assert.equal(last.statusCode, 400)
+  assert.match(last.json().error, /al menos una foto/)
+  assert.equal((await one(boss, id)).photos.length, 1)
+  assert.equal(stored.size, 1)
+  assert.equal((await feed(boss)).length, 1, 'sigue a la vista')
+  /* Una foto de otra publicación no se saca por acá. */
+  const other = await live(boss, LOT)
+  assert.equal((await dropPhoto(boss, id, (await one(boss, other)).photos[0].id)).statusCode, 404)
+})
+
+test('una cuenta común: sacar una foto no pasa por revisión; agregar una, sí', async () => {
+  const boss = await register(BOSS)
+  const ana = await register(ANA)
+  await withProfile(ana)
+  const id = await approvedOf(ana, boss, CROMEROS_CARD, 2)
+  const [first] = (await one(ana, id)).photos
+  assert.equal((await dropPhoto(ana, id, first.id)).statusCode, 200)
+  assert.deepEqual((await feed(boss)).map((l) => [l.id, l.status, l.photos.length]), [[id, 'approved', 1]], 'sacar no agrega nada que revisar')
+  /* Una foto nueva es algo que nadie miró. */
+  assert.equal((await upload(ana, id)).statusCode, 200)
+  assert.equal((await one(ana, id)).status, 'pending')
+  assert.deepEqual(await feed(boss), [], 'no se ve hasta que se apruebe: con la foto nueva, no')
+  assert.deepEqual((await pendingOf(boss)).map((l) => [l.id, l.photos.length]), [[id, 2]])
+  /* En revisión, agregar o sacar no la mueve. */
+  assert.equal((await upload(ana, id)).statusCode, 200)
+  assert.equal((await dropPhoto(ana, id, (await one(ana, id)).photos[0].id)).statusCode, 200)
+  assert.equal((await one(ana, id)).status, 'pending')
+  /* Pausada: una foto nueva también la manda a revisión. */
+  assert.equal((await approve(boss, id)).statusCode, 200)
+  await setStatus(ana, id, 'paused')
+  assert.equal((await upload(ana, id)).statusCode, 200)
+  assert.equal((await one(ana, id)).status, 'pending')
 })
 
 // ------------------------------------------------------------ el almacén de verdad, sin red
