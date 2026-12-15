@@ -35,26 +35,56 @@ export const PHOTO_MAX_BYTES = 800 * 1024
 export const TITLE_MAX = 80
 export const DESCRIPTION_MAX = 1000
 export const PRICE_MAX = 99_999_999
-export const LISTING_DAYS = 30
-/* Cuántas puede tener abiertas una cuenta a la vez (borradores, en revisión, a la vista o
-   pausadas). Sin techo, una sola cuenta llena el feed y el bucket. */
-export const MAX_OPEN_LISTINGS = 20
-const FEED_LIMIT = 60
+/* CUÁNTAS PUBLICACIONES NUEVAS POR HORA puede crear una cuenta (2026-12-14). Angel, con veinte
+   abiertas y sin poder publicar más: «¿y cómo hago si yo quiero subir más? (…) de última que no
+   deje subir más de 30 pero por hora». Hasta ese día el techo era de CUÁNTAS SE TIENEN: 20
+   abiertas a la vez (`MAX_OPEN_LISTINGS`), para que una sola cuenta no llenara el feed ni el
+   bucket. Ya no hay un tope de cuántas se tienen.
 
-/* QUÉ ESTÁ «A LA VISTA» DE CUALQUIERA: lo aprobado y vigente y, desde el 2026-12-10, LO VENDIDO.
+   Lo que hoy cuida cada cosa:
+     · el feed: ya no es una ventana de 60 que alguien pueda ocupar entera — se pagina;
+     · el bucket y las operaciones que se pagan: los topes de fotos de más abajo (por cuenta y
+       por día, entre todas, y el techo de espacio), que son los que tocan plata. Éste no.
+   Por eso es un «cuento y después inserto» sin más: una ráfaga puede colar alguna de más, y no
+   cuesta nada. Cuenta las FILAS de la última hora, así que una que se borró —un borrador
+   descartado— devuelve su lugar. */
+export const LISTINGS_PER_HOUR = 30
+/* EL FEED VA DE A PÁGINAS (2026-12-14). Angel: «¿por qué no tiene un auto scroll el feed?». Traía
+   las 60 más nuevas y nada más. Hoy el front pide una página (`limit` y `offset`) y va trayendo
+   la siguiente al llegar abajo.
+     · `FEED_LIMIT`: lo que se entrega SIN `limit`. Son las 60 de siempre, que es lo que pide
+       una pestaña abierta de antes del cambio y la tarjeta del catálogo de un vendedor.
+     · `PAGE_MAX`: el techo de un pedido. El front pide de a 24; el techo es más alto porque
+       después de pausar o borrar relee de una vez todo lo que ya tenía en pantalla.
+     · `IDS_MAX`: cuántas se pueden pedir por su número de una vez (ver `pageOfListings`).
+     · `WANTED_LIMIT`: cuántas cartas en venta viajan en /api/yo (ver `cardsOnSaleFor`). */
+const FEED_LIMIT = 60
+export const PAGE_MAX = 300
+export const IDS_MAX = 60
+export const WANTED_LIMIT = 500
+
+/* QUÉ ESTÁ «A LA VISTA» DE CUALQUIERA: lo aprobado y, desde el 2026-12-10, LO VENDIDO.
    Angel: «cuando marco algo como vendido no quiero que deje de mostrarse, sólo que se agregue
    un chip que diga vendido sobre la miniatura». Hasta ese día una vendida salía del feed como
    una pausada, y con pocas publicaciones cada venta dejaba el Mercado más vacío.
 
-   UNA VENDIDA NO VENCE: el plazo de 30 días es de lo que está en venta. Sigue a la vista hasta
-   que su dueño la borre. Vale también para una que estaba pausada o vencida cuando se la dio por
-   vendida: vuelve a verse, con su cartel.
+   NADA VENCE (2026-12-14). Angel: «¿por qué después de 30 días se borran? eso no está bien». No
+   se borraban: a los 30 días dejaban de mostrarse hasta que su dueño las renovara, y para quien
+   busca era lo mismo. Hoy una publicación en venta sigue a la vista hasta que su dueño la pausa,
+   la da por vendida o la borra. La columna `expires` sigue en la tabla, con lo que tenga cada
+   fila de antes, y NADIE LA LEE NI LA ESCRIBE: sacarla es un paso aparte, cuando la versión
+   anterior ya no pueda volver. (Ese día no había vencido ninguna: el Mercado abrió el 2 de
+   diciembre.) Lo que crece sin vencer —las que nadie cierra— queda abajo en el feed, que se
+   ordena por fecha y se pagina.
+
+   Una vendida sigue a la vista hasta que su dueño la borre, también una que estaba pausada
+   cuando se la dio por vendida: vuelve a verse, con su cartel.
 
    Está UNA vez y la usan las tres lecturas —el feed (con y sin sesión, y el catálogo de un
    vendedor), una publicación por su número y la tarjeta de compartir—: con tres copias, una
    vendida podría estar en la lista y que su enlace conteste que no existe. Espera que la tabla
    se llame `l`. */
-const ON_VIEW = `((l.status = 'approved' AND l.expires > NOW()) OR l.status = 'sold')`
+const ON_VIEW = `(l.status IN ('approved', 'sold'))`
 
 /* EL TECHO DEL BUCKET (2026-12-02). Lo pidió Angel: «que cuando la capa gratuita del bucket se
    vaya a colmar vos cortes las subidas». La capa gratuita de R2 son 10 GB por mes; con esto
@@ -80,14 +110,19 @@ export const STORAGE_LIMIT_BYTES = 8 * 1024 ** 3
    parar. Las fotos borradas no dejan fila, así que esto se cuenta APARTE, en `photo_upload`,
    una fila por cuenta y por día que sólo suma.
 
-     · por cuenta, 40: diez publicaciones con sus cuatro fotos. Nadie llega a mano.
+     · por cuenta, 300. Fueron 40 («diez publicaciones con sus cuatro fotos») hasta el
+       2026-12-14, cuando el tope de publicaciones pasó a ser de 30 por hora: con 40 fotos por
+       día, quien publica mucho se frenaba acá mucho antes que en el tope que pidió Angel. 300
+       alcanza para más de dos horas enteras al tope con las cuatro fotos, o para 300 de una
+       foto. Lo que este número cuida NO es la plata —eso es el de abajo— sino que una sola
+       cuenta no se gaste el cupo del día de todos: hoy hacen falta diez.
      · entre todas, 3000: aunque el bot tenga mil cuentas, en un mes son 93.000 operaciones,
        menos de la décima parte de lo que entra gratis. Este es el que lo hace incondicional.
 
    El precio del segundo es que un ataque puede dejar a todos sin subir fotos por ese día. Es
    el lado que Angel eligió: que no se pueda subir, antes que pagar. Se cuenta el INTENTO, antes
    de mandarla al bucket: una subida que R2 rechaza gastó su operación igual. */
-export const UPLOADS_PER_ACCOUNT_PER_DAY = 40
+export const UPLOADS_PER_ACCOUNT_PER_DAY = 300
 export const UPLOADS_PER_DAY = 3000
 
 /* Cuántas subidas van hoy, entre todas las cuentas. */
@@ -176,14 +211,12 @@ export function validateListing(input) {
   }
 }
 
-const OPEN_STATUSES = ['draft', 'pending', 'approved', 'paused']
-
 export async function createListing(pool, userId, data) {
-  const [[{ open }]] = await pool.query(
-    'SELECT COUNT(*) open FROM listing WHERE usuario_id = ? AND status IN (?)', [userId, OPEN_STATUSES]
+  const [[{ recent }]] = await pool.query(
+    'SELECT COUNT(*) recent FROM listing WHERE usuario_id = ? AND created > NOW() - INTERVAL 1 HOUR', [userId]
   )
-  if (Number(open) >= MAX_OPEN_LISTINGS)
-    return { error: `Podés tener hasta ${MAX_OPEN_LISTINGS} publicaciones abiertas a la vez. Cerrá o borrá alguna.` }
+  if (Number(recent) >= LISTINGS_PER_HOUR)
+    return { error: `Se pueden crear hasta ${LISTINGS_PER_HOUR} publicaciones por hora. Probá de nuevo en un rato.`, status: 429, code: 'rate' }
   const [r] = await pool.query(
     `INSERT INTO listing (usuario_id, kind, title, description, price, negotiable, collection, card_key, card_condition)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -280,15 +313,11 @@ export async function publishListing(pool, userId, listingId, { autoApprove = fa
   if (!seller?.whatsapp || !seller?.province)
     return { error: 'Para publicar hacen falta tu WhatsApp y tu provincia: es cómo te van a contactar.', code: 'profile' }
   const status = autoApprove ? 'approved' : 'pending'
-  await pool.query(
-    `UPDATE listing SET status = ?, published = NOW(), expires = NOW() + INTERVAL ? DAY WHERE id = ?`,
-    [status, LISTING_DAYS, listing.id]
-  )
+  await pool.query('UPDATE listing SET status = ?, published = NOW() WHERE id = ?', [status, listing.id])
   return { status }
 }
 
 /* Lo que el dueño puede hacer con una que ya salió: pausarla, retomarla, darla por vendida.
-   Retomar también le renueva el plazo, que es la forma de «renovar» una vencida.
    Vendida no tiene vuelta: no se retoma ni se pausa. Sigue a la vista (`ON_VIEW`) hasta que
    se la borre. */
 const OWNER_MOVES = { paused: ['approved'], approved: ['paused'], sold: ['approved', 'paused'] }
@@ -297,10 +326,7 @@ export async function setListingStatus(pool, userId, listingId, next) {
   const listing = await ownListing(pool, userId, listingId)
   if (!listing) return NOT_FOUND
   if (!OWNER_MOVES[next]?.includes(listing.status)) return { error: 'Eso no se puede hacer con esta publicación.' }
-  if (next === 'approved')
-    await pool.query('UPDATE listing SET status = ?, expires = NOW() + INTERVAL ? DAY WHERE id = ?', [next, LISTING_DAYS, listing.id])
-  else
-    await pool.query('UPDATE listing SET status = ? WHERE id = ?', [next, listing.id])
+  await pool.query('UPDATE listing SET status = ? WHERE id = ?', [next, listing.id])
   return { status: next }
 }
 
@@ -322,7 +348,6 @@ const LISTING_COLUMNS = `l.id, l.usuario_id, l.kind, l.title, l.description, l.p
   l.card_key, l.card_condition, l.status,
   DATE_FORMAT(l.created, '%Y-%m-%dT%H:%i:%sZ') created,
   DATE_FORMAT(l.published, '%Y-%m-%dT%H:%i:%sZ') published,
-  (l.expires IS NOT NULL AND l.expires <= NOW()) expired,
   u.usuario, u.first_name, u.province, u.whatsapp`
 
 async function withPhotos(pool, store, rows, viewerId, { showAccount = false, contact = true } = {}) {
@@ -341,7 +366,10 @@ async function withPhotos(pool, store, rows, viewerId, { showAccount = false, co
     cardKey: r.card_key,
     condition: r.card_condition,
     status: r.status,
-    expired: Number(r.expired) === 1,
+    /* Ya nada vence (2026-12-14). El campo sigue viajando, siempre en falso, por las pestañas
+       abiertas de antes del cambio, que con él deciden si ofrecen «Renovar»: sacarlo es el
+       segundo paso, cuando ya no quede ninguna. */
+    expired: false,
     created: r.created,
     published: r.published,
     mine: r.usuario_id === viewerId,
@@ -362,36 +390,67 @@ async function withPhotos(pool, store, rows, viewerId, { showAccount = false, co
   }))
 }
 
-/* EL FEED: lo que está a la vista (`ON_VIEW`: aprobado y vigente, o vendido), lo más nuevo
+/* EL FEED: lo que está a la vista (`ON_VIEW`: aprobado o vendido), lo más nuevo
    primero. Con `mine`, las de esa cuenta en cualquier estado —incluidos los borradores, que
    nadie más ve—. Las vendidas van en su lugar por fecha, no al fondo: lo pedido fue que no
    dejaran de mostrarse, con su cartel. */
 /* EL CATÁLOGO DE UN VENDEDOR (2026-12-02). Angel: «me gustaría que cada vendedor tenga su propio
-   compartir catálogo». Es el MISMO feed con un filtro más, `seller`: lo aprobado y vigente de
+   compartir catálogo». Es el MISMO feed con un filtro más, `seller`: lo que está a la vista de
    esa cuenta, y nada más. No hay una ruta de «perfil del vendedor» a propósito: el nombre y la
    provincia viajan pegados a cada publicación a la vista, así que de una cuenta que no tiene
    nada publicado no se puede saber NADA —ni cómo se llama, ni si existe—: la lista viene vacía.
    Un `seller` que no es un número tampoco trae el feed entero: trae la lista vacía, que si no
    la pantalla mostraría el Mercado completo diciendo que es de un vendedor. Con `mine` no se
    mira: «las mías» ya son de una sola cuenta, y la dice el token. */
-export async function listListings(pool, store, { viewerId, mine = false, collection = null, kind = null, seller = null, contact = true } = {}) {
-  const where = mine ? ['l.usuario_id = ?'] : [ON_VIEW]
-  const params = mine ? [viewerId] : []
-  if (!mine && seller !== null && seller !== undefined && seller !== '') {
-    if (!/^[1-9]\d{0,9}$/.test(String(seller))) return []
+/* DE A PÁGINAS: `limit` y `offset`, y `more` dice si queda otra. Lo que llega de la dirección es
+   texto de cualquiera: sólo vale un entero razonable, y lo demás cae en lo de siempre (60 desde
+   el principio) en vez de romper o de traer de más. Va con `offset` y no con un cursor porque el
+   orden es por fecha de salida, que no es el del número; si entre dos páginas se publica o se
+   borra algo, la segunda puede repetir o saltear una, y el front descarta las repetidas.
+
+   POR SUS NÚMEROS (`ids`): las que pide la pestaña «Me faltan», que con el feed de a páginas ya
+   no puede filtrar «la lista cargada». Es una lectura de LO QUE ESTÁ A LA VISTA y nada más: ni
+   `mine`, ni dueño, ni admin —pedir el número de una pausada o de un borrador no la destapa—,
+   con los filtros de siempre encima y en el orden del feed. Si `ids` llega y no trae ningún
+   número, la lista viene VACÍA: nunca el feed entero diciendo que es otra cosa. */
+const wholeNumber = (value) => (/^\d{1,9}$/.test(String(value ?? '')) ? Number(value) : null)
+const NO_PAGE = { listings: [], more: false }
+
+export async function pageOfListings(pool, store, {
+  viewerId, mine = false, collection = null, kind = null, seller = null, contact = true, offset, limit, ids,
+} = {}) {
+  const byIds = ids !== undefined && ids !== null
+  const own = mine && !byIds
+  const where = own ? ['l.usuario_id = ?'] : [ON_VIEW]
+  const params = own ? [viewerId] : []
+  if (byIds) {
+    const wanted = [...new Set(String(ids).split(',').filter((id) => /^[1-9]\d{0,9}$/.test(id)).map(Number))].slice(0, IDS_MAX)
+    if (!wanted.length) return NO_PAGE
+    where.push('l.id IN (?)')
+    params.push(wanted)
+  }
+  if (!own && seller !== null && seller !== undefined && seller !== '') {
+    if (!/^[1-9]\d{0,9}$/.test(String(seller))) return NO_PAGE
     where.push('l.usuario_id = ?')
     params.push(Number(seller))
   }
   if (typeof collection === 'string' && COLLECTION_ID.test(collection)) { where.push('l.collection = ?'); params.push(collection) }
   if (KINDS.includes(kind)) { where.push('l.kind = ?'); params.push(kind) }
+  const asked = wholeNumber(limit)
+  const size = byIds ? IDS_MAX : asked ? Math.min(asked, PAGE_MAX) : FEED_LIMIT
+  const skip = byIds ? 0 : wholeNumber(offset) ?? 0
+  /* Una de más, para saber si queda otra página sin contar la tabla. */
   const [rows] = await pool.query(
     `SELECT ${LISTING_COLUMNS} FROM listing l JOIN usuario u ON u.id = l.usuario_id
       WHERE ${where.join(' AND ')}
-      ORDER BY COALESCE(l.published, l.created) DESC, l.id DESC LIMIT ${FEED_LIMIT}`,
+      ORDER BY COALESCE(l.published, l.created) DESC, l.id DESC LIMIT ${size + 1} OFFSET ${skip}`,
     params
   )
-  return withPhotos(pool, store, rows, viewerId, { contact })
+  return { listings: await withPhotos(pool, store, rows.slice(0, size), viewerId, { contact }), more: rows.length > size }
 }
+
+/* La lista pelada, para quien no pagina (los scripts y los tests de siempre). */
+export const listListings = async (pool, store, options) => (await pageOfListings(pool, store, options)).listings
 
 /* «SE VENDE UNA CARTA QUE TE FALTA» (2026-12-14). Angel: «estaría bueno que de alguna forma el
    market te avise cuando alguna carta que te falta se está vendiendo, te moleste».
@@ -402,10 +461,12 @@ export async function listListings(pool, store, { viewerId, mine = false, collec
    la clave de la carta, el precio y desde cuándo. El front las cruza con la colección.
 
    Lo que hay que sostener:
-     · ES LA MISMA VENTANA QUE EL FEED: las 60 más nuevas a la vista, y de ésas, las que son una
-       carta del catálogo, siguen en venta (ni vendidas, ni vencidas) y no son de quien pregunta.
-       Con otra ventana, el número del botón «Mercado» y lo que lista la pestaña «Me faltan» no
-       cerrarían entre sí.
+     · SON TODAS LAS CARTAS EN VENTA que no son de quien pregunta, lo más nuevo primero. Hasta
+       el 2026-12-14 era «la misma ventana que el feed» —las 60 más nuevas—, porque la pestaña
+       «Me faltan» filtraba la lista cargada y con otra cuenta no cerraba con el número del
+       botón. Con el feed de a páginas esa pestaña pide las suyas por número (`ids`), así que
+       la carta que te falta cuenta esté donde esté. El techo (`WANTED_LIMIT`) es por el tamaño
+       de la respuesta —esto viaja en cada arranque, unos 70 bytes por carta—, no una ventana.
      · NADA DE QUIÉN VENDE: para saber si te falta no hace falta, y esto viaja en cada arranque.
      · «YA ME AVISARON» ES UN INSTANTE POR CUENTA (`usuario.market_seen`), como el `notice_seen`
        de los avisos: el de la publicación más nueva que esa persona vio en el cartel. Va en la
@@ -415,14 +476,10 @@ export async function listListings(pool, store, { viewerId, mine = false, collec
 export async function cardsOnSaleFor(pool, userId) {
   const [[rows], [[me]]] = await Promise.all([
     pool.query(
-      `SELECT w.id, w.card_key, w.price, w.at
-         FROM (SELECT l.id, l.usuario_id, l.kind, l.card_key, l.status, l.price,
-                      UNIX_TIMESTAMP(COALESCE(l.published, l.created)) at
-                 FROM listing l
-                WHERE ${ON_VIEW}
-                ORDER BY COALESCE(l.published, l.created) DESC, l.id DESC LIMIT ${FEED_LIMIT}) w
-        WHERE w.kind = 'card' AND w.card_key IS NOT NULL AND w.status = 'approved' AND w.usuario_id <> ?
-        ORDER BY w.at DESC, w.id DESC`,
+      `SELECT l.id, l.card_key, l.price, UNIX_TIMESTAMP(COALESCE(l.published, l.created)) at
+         FROM listing l
+        WHERE l.status = 'approved' AND l.kind = 'card' AND l.card_key IS NOT NULL AND l.usuario_id <> ?
+        ORDER BY COALESCE(l.published, l.created) DESC, l.id DESC LIMIT ${WANTED_LIMIT}`,
       [userId]
     ),
     pool.query('SELECT market_seen FROM usuario WHERE id = ?', [userId]),
@@ -446,9 +503,9 @@ export async function markMarketSeen(pool, userId, at) {
 }
 
 /* UNA SOLA, POR SU NÚMERO (2026-12-02). Hace falta desde que las publicaciones se comparten:
-   quien llega por un enlace cae en `#mercado/p/12`, y esa publicación puede no estar entre las
-   60 más nuevas que trae el feed —o ser propia y estar pausada—. La ve quien podría verla
-   por las listas: cualquiera con sesión si está a la vista (publicada y vigente, o vendida), su
+   quien llega por un enlace cae en `#mercado/p/12`, y esa publicación puede no estar en la
+   página del feed que se cargó —o ser propia y estar pausada—. La ve quien podría verla
+   por las listas: cualquiera con sesión si está a la vista (publicada o vendida), su
    dueño siempre, y el admin siempre (con la cuenta de quien publica, que es lo que necesita para
    moderar). */
 export async function findListing(pool, store, listingId, { viewerId, admin = false, contact = true }) {
@@ -469,7 +526,7 @@ export async function findListing(pool, store, listingId, { viewerId, admin = fa
 
    Son las MISMAS dos lecturas —el feed y una por su número— con dos diferencias, y las dos son
    el punto:
-     · sólo lo que ya está a la vista: aprobado y vigente. Sin sesión no hay «las mías», ni
+     · sólo lo que ya está a la vista: aprobado (o vendido). Sin sesión no hay «las mías», ni
        dueño, ni admin: `viewerId` es null, así que `mine` da siempre falso y la comparación
        contra el dueño (`usuario_id = NULL`) no es verdad para ninguna fila;
      · EL WHATSAPP DEL VENDEDOR NO VIAJA. Contactar pide entrar, y no alcanza con esconder el
@@ -478,8 +535,10 @@ export async function findListing(pool, store, listingId, { viewerId, admin = fa
        provincia; el mail, como siempre, nunca.
    Lo demás es lo que su dueño escribió para que se vea: título, descripción, precio y fotos
    (que ya eran públicas por su dirección). */
-export const listPublicListings = (pool, store, { collection = null, kind = null, seller = null } = {}) =>
-  listListings(pool, store, { viewerId: null, collection, kind, seller, contact: false })
+export const pageOfPublicListings = (pool, store, { collection = null, kind = null, seller = null, offset, limit, ids } = {}) =>
+  pageOfListings(pool, store, { viewerId: null, collection, kind, seller, contact: false, offset, limit, ids })
+
+export const listPublicListings = async (pool, store, options) => (await pageOfPublicListings(pool, store, options)).listings
 
 export const findPublicListing = (pool, store, listingId) =>
   findListing(pool, store, listingId, { viewerId: null, contact: false })
@@ -489,7 +548,7 @@ export const findPublicListing = (pool, store, listingId) =>
    es un robot sin sesión, así que esto es PÚBLICO, y por eso devuelve lo justo: el título, el
    precio y la foto de portada de una publicación que YA está a la vista de cualquiera que entre
    a la app. Nada del vendedor: ni el nombre, ni la provincia, ni el WhatsApp. Lo que no está
-   a la vista —borrador, en revisión, pausada, vencida— contesta que no existe. Una VENDIDA sí
+   a la vista —borrador, en revisión, pausada— contesta que no existe. Una VENDIDA sí
    está (2026-12-10), y viaja con `sold: true` para que la tarjeta lo diga. */
 export async function shareOf(pool, store, listingId) {
   const id = Number(listingId)
@@ -528,13 +587,13 @@ export async function listPendingListings(pool, store, viewerId) {
   return withPhotos(pool, store, rows, viewerId, { showAccount: true })
 }
 
-/* Aprobar arranca el plazo de 30 días DESDE la aprobación: si no, una que esperó una
-   semana a que Angel la mire saldría con una semana menos. */
+/* Aprobar le pone la fecha de AHORA (`published`): es desde cuándo está a la vista, que es
+   por lo que se ordena el feed y lo que dice «hace cuánto» en la campana. */
 export async function moderateListing(pool, listingId, approve) {
   const id = Number(listingId)
   const [r] = await pool.query(
     approve
-      ? `UPDATE listing SET status = 'approved', published = NOW(), expires = NOW() + INTERVAL ${LISTING_DAYS} DAY WHERE id = ? AND status = 'pending'`
+      ? `UPDATE listing SET status = 'approved', published = NOW() WHERE id = ? AND status = 'pending'`
       : `UPDATE listing SET status = 'rejected' WHERE id = ? AND status = 'pending'`,
     [Number.isInteger(id) ? id : 0]
   )

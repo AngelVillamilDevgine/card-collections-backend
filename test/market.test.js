@@ -2,7 +2,7 @@
 //
 // Lo que más importa: que nadie toque la publicación de otro (el id sale del token), que no
 // se publique sin foto ni sin forma de contacto, que lo que no es una foto no se guarde como
-// foto, que al feed llegue sólo lo aprobado y vigente, y que a quien mira SIN SESIÓN no le
+// foto, que al feed llegue sólo lo aprobado, y que a quien mira SIN SESIÓN no le
 // viaje el WhatsApp de nadie.
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -11,7 +11,7 @@ import {
   validateListing, createListing, publishListing, moderateListing, listListings, listPendingListings,
   addPhoto, storageUsed, uploadsToday, shareOf, listPublicListings, findPublicListing,
   STORAGE_LIMIT_BYTES, UPLOADS_PER_ACCOUNT_PER_DAY, UPLOADS_PER_DAY,
-  MAX_PHOTOS, MAX_OPEN_LISTINGS, TITLE_MAX, PRICE_MAX,
+  MAX_PHOTOS, LISTINGS_PER_HOUR, TITLE_MAX, PRICE_MAX, PAGE_MAX, IDS_MAX, WANTED_LIMIT,
 } from '../src/market.js'
 import { sniffImage, createPhotoStore } from '../src/photos.js'
 import { clearVisitMarks } from '../src/stats.js'
@@ -306,7 +306,12 @@ test('los filtros del feed: por colección y por tipo', async () => {
   assert.equal((await feed(boss, '?kind=cualquiera')).length, 3, 'un filtro que no existe no filtra')
 })
 
-test('pausada sale del feed; retomada vuelve; vencida tampoco se muestra; y una vendida no se retoma', async () => {
+/* NO VENCEN (2026-12-14). Angel: «¿por qué después de 30 días se borran? eso no está bien». No se
+   borraban —dejaban de mostrarse hasta que su dueño las renovara—, pero el efecto para quien
+   busca era el mismo. Una publicación en venta sigue a la vista hasta que su dueño la pausa, la
+   vende o la borra, tenga la fecha que tenga; también las que quedaron con un vencimiento
+   anotado de cuando lo había. */
+test('pausada sale del feed; retomada vuelve; NO VENCE, pase el tiempo que pase; y una vendida no se retoma', async () => {
   const boss = await register(BOSS)
   await withProfile(boss)
   const id = await live(boss)
@@ -316,9 +321,11 @@ test('pausada sale del feed; retomada vuelve; vencida tampoco se muestra; y una 
   assert.equal((await move('approved')).statusCode, 200)
   assert.equal((await feed(boss)).length, 1)
 
-  await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE WHERE id = ?', [id])
-  assert.equal((await feed(boss)).length, 0, 'vencida no se muestra')
-  assert.equal((await feed(boss, '?mine=1'))[0].expired, true, 'y su dueño ve que venció')
+  const [[fresh]] = await pool.query('SELECT expires FROM listing WHERE id = ?', [id])
+  assert.equal(fresh.expires, null, 'ni publicar ni retomar anotan ya un vencimiento')
+  await pool.query('UPDATE listing SET published = NOW() - INTERVAL 400 DAY, expires = NOW() - INTERVAL 370 DAY WHERE id = ?', [id])
+  assert.equal((await feed(boss)).length, 1, 'pasado cualquier plazo, sigue a la vista')
+  assert.equal((await feed(boss, '?mine=1'))[0].expired, false, 'y a su dueño no le figura vencida')
 
   assert.equal((await move('sold')).statusCode, 200)
   assert.equal((await move('approved')).statusCode, 400, 'una vendida no se retoma')
@@ -335,14 +342,35 @@ test('borrarla se lleva sus fotos del almacén', async () => {
   assert.equal((await feed(boss, '?mine=1')).length, 0)
 })
 
-test(`hay un techo de ${MAX_OPEN_LISTINGS} publicaciones abiertas por cuenta`, async () => {
+/* EL TOPE ES POR HORA, NO DE CUÁNTAS SE TIENEN (2026-12-14). Angel, con veinte abiertas y sin
+   poder publicar más: «¿y cómo hago si yo quiero subir más? (…) de última que no deje subir más
+   de 30 pero por hora». Hasta ese día el techo eran 20 abiertas a la vez por cuenta. */
+test(`el tope es por HORA: ${LISTINGS_PER_HOUR} publicaciones nuevas por cuenta, y no hay tope de cuántas se tienen abiertas`, async () => {
   const boss = await register(BOSS)
-  const [[{ id: userId }]] = await pool.query('SELECT id FROM usuario WHERE usuario = ?', [BOSS])
+  const ana = await register(ANA)
+  const userId = await idOf(BOSS)
   const { data } = validateListing(LOT)
-  for (let i = 0; i < MAX_OPEN_LISTINGS; i++) assert.ok((await createListing(pool, userId, data)).id)
+  /* Cincuenta abiertas de hace más de una hora no frenan nada. */
+  for (let i = 0; i < 50; i++)
+    await pool.query(
+      `INSERT INTO listing (usuario_id, kind, title, price, status, created) VALUES (?, 'lot', ?, 100, 'approved', NOW() - INTERVAL 61 MINUTE)`,
+      [userId, `Abierta ${i + 1}`])
+  for (let i = 0; i < LISTINGS_PER_HOUR; i++) assert.ok((await createListing(pool, userId, data)).id, `la ${i + 1} de esta hora`)
   const r = await create(boss, LOT)
-  assert.equal(r.statusCode, 400)
-  assert.match(r.json().error, /abiertas a la vez/)
+  assert.equal(r.statusCode, 429)
+  assert.equal(r.json().code, 'rate')
+  assert.match(r.json().error, /por hora/)
+  /* Es por cuenta: a otra no la frena. */
+  assert.equal((await create(ana, LOT)).statusCode, 200)
+  /* La que se borra devuelve su lugar (un borrador descartado no es una publicación). */
+  const [[{ id: last }]] = await pool.query('SELECT MAX(id) id FROM listing WHERE usuario_id = ?', [userId])
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/market/listings/${last}`, headers: auth(boss) })).statusCode, 200)
+  assert.equal((await create(boss, LOT)).statusCode, 200)
+  assert.equal((await create(boss, LOT)).statusCode, 429)
+  /* Y pasada la hora, se puede de nuevo. */
+  await pool.query('UPDATE listing SET created = NOW() - INTERVAL 61 MINUTE WHERE usuario_id = ?', [userId])
+  assert.equal((await create(boss, LOT)).statusCode, 200)
+  assert.equal(LISTINGS_PER_HOUR, 30)
 })
 
 // ------------------------------------------------------------ la revisión a mano
@@ -539,8 +567,13 @@ test('una foto que igual se iba a rechazar no le gasta el cupo a nadie, y por la
   assert.equal((await upload(token, id)).statusCode, 200)
   assert.equal(await uploadsToday(pool), 1)
   /* Los topes de verdad: holgados para una persona, y el del día muy por debajo del millón
-     de operaciones por mes que entra gratis (3000 × 31 = 93.000). */
-  assert.equal(UPLOADS_PER_ACCOUNT_PER_DAY, 40)
+     de operaciones por mes que entra gratis (3000 × 31 = 93.000). El de la cuenta fue 40 hasta
+     el 2026-12-14: con 30 publicaciones por hora, 40 fotos por día frenaban antes que el tope
+     que Angel pidió. Tiene que alcanzar para una hora entera al tope con sus cuatro fotos, y
+     seguir siendo una parte chica del cupo de todos. */
+  assert.equal(UPLOADS_PER_ACCOUNT_PER_DAY, 300)
+  assert.ok(UPLOADS_PER_ACCOUNT_PER_DAY >= LISTINGS_PER_HOUR * MAX_PHOTOS)
+  assert.ok(UPLOADS_PER_ACCOUNT_PER_DAY * 10 <= UPLOADS_PER_DAY)
   assert.equal(UPLOADS_PER_DAY, 3000)
 })
 
@@ -652,8 +685,9 @@ test('compartir: lo que no está a la vista contesta el 404 de siempre', async (
   await gone(id, 'una pausada')
   await move('approved')
   assert.equal((await share(id)).statusCode, 200)
+  /* No vence: con un vencimiento viejo anotado se sigue compartiendo. */
   await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE WHERE id = ?', [id])
-  await gone(id, 'una vencida')
+  assert.equal((await share(id)).statusCode, 200)
   /* Y una en revisión, que es la de cualquiera que no sea admin. */
   const ana = await register(ANA)
   await withProfile(ana)
@@ -694,10 +728,15 @@ test('una publicación por su número: la ve quien la vería en las listas, y na
   assert.equal(open.seller.whatsapp, '5493516710050', 'con sesión, el WhatsApp llega: es lo que hace que entrar sirva')
   assert.equal(open.photos.length, 1)
 
-  /* Vencida: otra vez sólo su dueña (y el admin). */
+  /* No vence: con un vencimiento viejo anotado la sigue viendo cualquiera. */
   await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE WHERE id = ?', [id])
+  assert.equal((await one(lucas, id)).statusCode, 200)
+  assert.equal((await one(ana, id)).json().listing.expired, false)
+  /* Pausada: otra vez sólo su dueña (y el admin). */
+  assert.equal((await app.inject({ method: 'POST', url: `/api/market/listings/${id}/status`, payload: { status: 'paused' }, headers: auth(ana) })).statusCode, 200)
   assert.equal((await one(lucas, id)).statusCode, 404)
-  assert.equal((await one(ana, id)).json().listing.expired, true)
+  assert.equal((await one(ana, id)).json().listing.status, 'paused')
+  assert.equal((await one(boss, id)).statusCode, 200)
 
   assert.equal((await one(lucas, 999999)).statusCode, 404)
   assert.equal((await one(lucas, 'abc')).statusCode, 404)
@@ -792,9 +831,12 @@ test('una publicación sin sesión: la publicada se ve sin el WhatsApp, y todo l
   await gone(id, 'una pausada')
   await move('approved')
   assert.equal((await one(id)).statusCode, 200)
+  /* No vence: con un vencimiento viejo anotado sigue ahí, y en el feed. */
   await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE WHERE id = ?', [id])
-  await gone(id, 'una vencida')
-  assert.deepEqual((await publicFeed()).json().listings, [], 'y tampoco está en el feed')
+  assert.equal((await one(id)).statusCode, 200)
+  assert.equal((await publicFeed()).json().listings.length, 1)
+  await move('paused')
+  assert.deepEqual((await publicFeed()).json().listings, [], 'pausada, tampoco está en el feed')
 
   /* Una en revisión, que es la de cualquiera que no sea admin: ni por la ruta ni por la función. */
   const ana = await register(ANA)
@@ -813,8 +855,8 @@ test('una publicación sin sesión: la publicada se ve sin el WhatsApp, y todo l
 /* Angel (2026-12-10): «cuando marco algo como vendido no quiero que deje de mostrarse, sólo que
    se agregue un chip que diga vendido sobre la miniatura». Una vendida sigue donde estaba —el
    feed, el catálogo de su vendedor, su propia dirección, con sesión y sin ella— y viaja con su
-   estado, que es lo que dibuja el cartel. Y no vence: el plazo de 30 días es de lo que está en
-   venta. Lo que NO puede pasar de rebote: que con eso se destape una pausada, un borrador o el
+   estado, que es lo que dibuja el cartel. Y no vence (desde el 2026-12-14, nada vence). Lo que
+   NO puede pasar de rebote: que con eso se destape una pausada, un borrador o el
    WhatsApp de alguien. */
 test('VENDIDA SIGUE A LA VISTA: en el feed, en el catálogo, por su número y sin sesión, con su estado; y no vence', async () => {
   const boss = await register(BOSS)
@@ -849,14 +891,17 @@ test('VENDIDA SIGUE A LA VISTA: en el feed, en el catálogo, por su número y si
   assert.equal(shared.json().sold, true)
   assert.equal((await shareOf(pool, null, id)).sold, true)
 
-  /* NO VENCE: pasado el plazo, la vendida sigue y la que estaba en venta se va. */
+  /* La que estaba en venta se pausa y se va; la vendida sigue. (Hasta el 2026-12-14 acá se la
+     dejaba vencer: ya no vence nada.) */
   await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE')
+  assert.deepEqual(pairs(await feed(ana)), [[id, 'sold'], [other, 'approved']], 'un vencimiento viejo no saca a ninguna')
+  assert.equal((await move(other, 'paused')).statusCode, 200)
   assert.deepEqual(pairs(await feed(ana)), [[id, 'sold']])
   assert.deepEqual(pairs((await publicFeed()).json().listings), [[id, 'sold']])
   assert.equal((await app.inject({ method: 'GET', url: `/api/market/listings/${id}`, headers: auth(ana) })).statusCode, 200)
   assert.equal((await app.inject({ method: 'GET', url: `/api/market/public/listings/${id}` })).statusCode, 200)
   assert.equal((await app.inject({ method: 'GET', url: `/api/market/share/${id}` })).statusCode, 200)
-  assert.equal((await app.inject({ method: 'GET', url: `/api/market/public/listings/${other}` })).statusCode, 404, 'la vencida que no se vendió sigue sin verse')
+  assert.equal((await app.inject({ method: 'GET', url: `/api/market/public/listings/${other}` })).statusCode, 404, 'la pausada que no se vendió sigue sin verse')
   assert.equal((await app.inject({ method: 'GET', url: `/api/market/share/${other}` })).statusCode, 404)
 
   /* SÓLO LO VENDIDO: una pausada sigue sin verse, por ninguna de las puertas. */
@@ -933,15 +978,15 @@ test('el catálogo de quien no tiene nada a la vista viene vacío: no se puede s
   const anaId = await idOf(ANA)
   for (const headers of [{}, auth(boss), auth(ana)]) {
     const r = await publicFeed(`?seller=${anaId}`, headers)
-    assert.deepEqual(r.json(), { listings: [] })
+    assert.deepEqual(r.json(), { listings: [], more: false })
   }
   assert.deepEqual(await feed(boss, `?seller=${anaId}`), [], 'tampoco con sesión, ni siendo admin')
   /* Una cuenta que no existe contesta igual que una sin publicaciones. */
-  assert.deepEqual((await publicFeed('?seller=999999')).json(), { listings: [] })
-  /* Vencida o pausada, deja de estar. */
+  assert.deepEqual((await publicFeed('?seller=999999')).json(), { listings: [], more: false })
+  /* Pausada, deja de estar. */
   const bossId = await idOf(BOSS)
   assert.equal((await publicFeed(`?seller=${bossId}`)).json().listings.length, 1)
-  await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE WHERE usuario_id = ?', [bossId])
+  await pool.query("UPDATE listing SET status = 'paused' WHERE usuario_id = ?", [bossId])
   assert.deepEqual((await publicFeed(`?seller=${bossId}`)).json().listings, [])
 })
 
@@ -1001,8 +1046,10 @@ test('/api/yo trae las cartas en venta de los demás: ni las propias, ni lotes, 
   /* A cada una, sin las suyas. */
   assert.deepEqual((await yo(boss)).marketCards.map((c) => c.id), [fromJefa])
   assert.deepEqual((await yo(jefa)).marketCards.map((c) => c.id), [onSale])
-  /* Vencida, deja de estar en venta. */
+  /* No vence: con un vencimiento viejo anotado sigue en venta. Pausada, deja de estarlo. */
   await pool.query('UPDATE listing SET expires = NOW() - INTERVAL 1 MINUTE WHERE id = ?', [onSale])
+  assert.deepEqual((await yo(ana)).marketCards.map((c) => c.id), [fromJefa, onSale])
+  assert.equal((await move(boss, onSale, 'paused')).statusCode, 200)
   assert.deepEqual((await yo(ana)).marketCards.map((c) => c.id), [fromJefa])
 
   /* «DESDE CUÁNDO» ES DESDE QUE SALIÓ A LA VENTA —cuando se aprobó—, no desde que se creó: una
@@ -1015,21 +1062,165 @@ test('/api/yo trae las cartas en venta de los demás: ni las propias, ni lotes, 
   assert.ok(Math.abs((await dbNow()) - approved.at) < 120, `cuenta desde la aprobación: ${approved.at}`)
 })
 
-test('lo que está en venta sale de la MISMA ventana que el feed: una carta más vieja que las 60 de la lista no cuenta', async () => {
+/* EL FEED VA DE A PÁGINAS (2026-12-14). Angel: «¿por qué no tiene un auto scroll el feed?». Traía
+   las 60 más nuevas y nada más: la 61 no la veía nadie salvo por su enlace. Ahora el front pide
+   de a una página (`limit` y `offset`) y va trayendo más al llegar abajo; `more` dice si queda.
+   Sin `limit` son las 60 de siempre, que es lo que pide una pestaña abierta de antes del cambio. */
+/* N publicaciones a la vista de una cuenta, cada una un minuto más vieja que la anterior.
+   Creadas hace dos horas: si no, le gastan a esa cuenta el tope de publicaciones por hora. */
+const seedLive = async (userId, n, { kind = 'card', from = 0 } = {}) => {
+  for (let i = from; i < from + n; i++)
+    await pool.query(
+      `INSERT INTO listing (usuario_id, kind, title, price, collection, card_key, status, published, created)
+       VALUES (?, ?, ?, ?, 'cromeros', ?, 'approved', NOW() - INTERVAL ? MINUTE, NOW() - INTERVAL 2 HOUR)`,
+      [userId, kind, `Publicación ${i + 1}`, 1000 + i, kind === 'card' ? `exp-1:${i + 1}` : null, i])
+}
+const page = async (token, query = '') => (await app.inject({ method: 'GET', url: `/api/market/listings${query}`, headers: auth(token) })).json()
+
+test('el feed va de a páginas: `limit` y `offset`, y `more` dice si queda; sin `limit`, las 60 de siempre', async () => {
+  await register(BOSS)
+  const ana = await register(ANA)
+  await seedLive(await idOf(BOSS), 61)
+  const whole = await page(ana, `?limit=${PAGE_MAX}`)
+  assert.equal(whole.listings.length, 61)
+  assert.equal(whole.more, false)
+  const order = whole.listings.map((l) => l.id)
+
+  /* Sin `limit`: las 60 más nuevas, y avisa que hay más. */
+  const old = await page(ana)
+  assert.deepEqual(old.listings.map((l) => l.id), order.slice(0, 60))
+  assert.equal(old.more, true)
+
+  /* De a 24: tres páginas que no se pisan y, pegadas, son la lista entera en su orden. */
+  const pages = []
+  for (const offset of [0, 24, 48]) pages.push(await page(ana, `?limit=24&offset=${offset}`))
+  assert.deepEqual(pages.map((p) => p.listings.length), [24, 24, 13])
+  assert.deepEqual(pages.map((p) => p.more), [true, true, false])
+  assert.deepEqual(pages.flatMap((p) => p.listings.map((l) => l.id)), order)
+  /* Justo en el borde: la última página llena no promete otra. */
+  const edge = await page(ana, '?limit=61&offset=0')
+  assert.equal(edge.listings.length, 61)
+  assert.equal(edge.more, false)
+  assert.deepEqual(await page(ana, '?limit=24&offset=61'), { listings: [], more: false })
+
+  /* Lo que no es un número entero razonable no rompe ni trae de más: vale lo de siempre. */
+  for (const bad of ['?limit=abc', '?limit=0', '?limit=-5', '?limit=1.5', '?limit=24abc', '?limit=1%20OR%201=1'])
+    assert.equal((await page(ana, bad)).listings.length, 60, bad)
+  for (const bad of ['&offset=abc', '&offset=-1', '&offset=1.5', '&offset=2;DROP'])
+    assert.deepEqual((await page(ana, `?limit=24${bad}`)).listings.map((l) => l.id), order.slice(0, 24), bad)
+  /* Y hay un techo por pedido. */
+  await seedLive(await idOf(BOSS), PAGE_MAX, { kind: 'lot', from: 100 })
+  const capped = await page(ana, '?limit=99999')
+  assert.equal(capped.listings.length, PAGE_MAX)
+  assert.equal(capped.more, true)
+  assert.ok(PAGE_MAX >= 60 && PAGE_MAX <= 500)
+})
+
+test('las páginas valen igual con los filtros, en el catálogo de un vendedor, en «las mías» y sin sesión', async () => {
+  const boss = await register(BOSS)
+  const ana = await register(ANA)
+  const bossId = await idOf(BOSS)
+  await seedLive(bossId, 30)
+  await seedLive(await idOf(ANA), 5, { kind: 'lot', from: 200 })
+  /* Con un filtro: los 5 lotes de Ana, de a 3. */
+  const lots = await page(boss, '?kind=lot&limit=3')
+  assert.equal(lots.listings.length, 3)
+  assert.equal(lots.more, true)
+  assert.deepEqual(await page(boss, '?kind=lot&limit=3&offset=3').then((p) => [p.listings.length, p.more]), [2, false])
+  /* El catálogo de un vendedor. */
+  const catalog = await page(ana, `?seller=${bossId}&limit=24`)
+  assert.equal(catalog.listings.length, 24)
+  assert.ok(catalog.listings.every((l) => l.seller.id === bossId))
+  assert.equal(catalog.more, true)
+  assert.deepEqual(await page(ana, `?seller=${bossId}&limit=24&offset=24`).then((p) => [p.listings.length, p.more]), [6, false])
+  /* Las mías, con un borrador: también se paginan. */
+  await create(boss, LOT)
+  const mine = await page(boss, '?mine=1&limit=24')
+  assert.equal(mine.listings.length, 24)
+  assert.equal(mine.more, true)
+  assert.equal((await page(boss, '?mine=1&limit=24&offset=24')).listings.length, 7)
+  /* Sin sesión, igual, y sigue sin viajar el WhatsApp ni la cuenta de nadie. */
+  const open = await publicFeed('?limit=24&offset=24')
+  assert.equal(open.json().listings.length, 11)
+  assert.equal(open.json().more, false)
+  assert.equal((await publicFeed('?limit=24')).json().more, true)
+  assert.ok(!PRIVATE.test(open.body))
+  /* Y las funciones de siempre siguen devolviendo la lista pelada. */
+  assert.equal((await listPublicListings(pool, null)).length, 35)
+  assert.equal((await listListings(pool, null, { viewerId: bossId })).length, 35)
+})
+
+/* POR SUS NÚMEROS: la pestaña «Me faltan» ya no puede filtrar «la lista cargada» —con páginas, la
+   carta que te falta puede estar en la tercera—, así que pide las suyas por número. Es una lectura
+   de lo que está A LA VISTA y nada más: pedir el número de una pausada, de un borrador o de una
+   en revisión no la destapa. */
+test('`ids` trae esas publicaciones si están a la vista, en el orden del feed, y nada más', async () => {
+  const boss = await register(BOSS)
+  const ana = await register(ANA)
+  await withProfile(boss)
+  await withProfile(ana)
+  await seedLive(await idOf(BOSS), 70)
+  const order = (await page(ana, `?limit=${PAGE_MAX}`)).listings.map((l) => l.id)
+  const [newest, , third] = order
+  const oldest = order.at(-1)
+  /* Las pedidas, vengan en el orden que vengan y estén en la página que estén. */
+  const some = await page(ana, `?ids=${oldest},${newest},${third}`)
+  assert.deepEqual(some.listings.map((l) => l.id), [newest, third, oldest])
+  assert.equal(some.more, false)
+  assert.equal(some.listings[0].seller.whatsapp, '5493516710050', 'con sesión, con su contacto: es la misma lectura')
+  /* Lo que no está a la vista no se destapa por pedirlo por número. */
+  const draft = (await create(boss)).json().id
+  const paused = await live(boss)
+  await app.inject({ method: 'POST', url: `/api/market/listings/${paused}/status`, payload: { status: 'paused' }, headers: auth(boss) })
+  const waiting = (await create(ana)).json().id
+  await upload(ana, waiting)
+  await publish(ana, waiting)
+  for (const who of [ana, boss])
+    assert.deepEqual((await page(who, `?ids=${draft},${paused},${waiting},${newest}`)).listings.map((l) => l.id), [newest])
+  assert.deepEqual((await page(boss, `?ids=${draft}&mine=1`)).listings, [], 'ni con `mine`: por número sólo sale lo que está a la vista')
+  /* Con los filtros de siempre encima. */
+  assert.deepEqual((await page(ana, `?ids=${newest},${third}&kind=lot`)).listings, [])
+  /* Números mal escritos se ignoran; si no queda ninguno, la lista viene VACÍA, no el feed entero. */
+  assert.deepEqual((await page(ana, `?ids=abc,${third},-4,1.5,0,999999999999`)).listings.map((l) => l.id), [third])
+  for (const bad of ['abc', '', ',', '0', '1%20OR%201=1'])
+    assert.deepEqual(await page(ana, `?ids=${bad}`), { listings: [], more: false }, `ids=${bad}`)
+  /* A lo sumo IDS_MAX por pedido: lo que sobra se IGNORA (los números de más ni se miran), así
+     que no queda «más» por traer. Pedidos de la más vieja a la más nueva, los que se miran son
+     los IDS_MAX primeros del pedido —las más viejas—, no las IDS_MAX más nuevas de todos. */
+  const capped = await page(ana, `?ids=${order.join(',')}`)
+  assert.equal(capped.listings.length, IDS_MAX)
+  assert.equal(capped.more, false, 'lo que pasa del techo se ignora: no es una página con «más»')
+  const backwards = [...order].reverse()
+  assert.deepEqual(
+    (await page(ana, `?ids=${backwards.join(',')}`)).listings.map((l) => l.id),
+    backwards.slice(0, IDS_MAX).reverse(),
+    'se miran los primeros IDS_MAX números del pedido'
+  )
+  assert.ok(IDS_MAX >= 24 && IDS_MAX <= 100)
+  /* Sin sesión, igual y sin el WhatsApp. */
+  const open = await publicFeed(`?ids=${newest},${paused},${oldest}`)
+  assert.deepEqual(open.json().listings.map((l) => l.id), [newest, oldest])
+  assert.ok(!PRIVATE.test(open.body))
+})
+
+/* «EN VENTA» YA NO ES UNA VENTANA DE 60. Mientras el feed mostraba 60, lo que se cruzaba con la
+   colección de cada uno eran esas mismas 60: con otra cuenta, el número del botón «Mercado» y lo
+   que listaba «Me faltan» —que filtraba la lista cargada— no cerraban. Con el feed de a páginas
+   y «Me faltan» pidiendo las suyas por número, la carta que te falta cuenta esté donde esté. */
+test('lo que está en venta no es una ventana de 60: una carta más vieja que las 60 más nuevas también cuenta', async () => {
   await register(BOSS)
   const ana = await register(ANA)
   const seller = await idOf(BOSS)
-  /* 61 cartas en venta, cada una un minuto más vieja que la anterior. */
-  for (let i = 0; i < 61; i++)
-    await pool.query(
-      `INSERT INTO listing (usuario_id, kind, title, price, collection, card_key, status, published, expires)
-       VALUES (?, 'card', ?, ?, 'cromeros', ?, 'approved', NOW() - INTERVAL ? MINUTE, NOW() + INTERVAL 30 DAY)`,
-      [seller, `Carta ${i + 1}`, 1000 + i, `exp-1:${i + 1}`, i])
-  const shown = (await feed(ana)).map((l) => l.id)
-  assert.equal(shown.length, 60)
-  assert.deepEqual((await yo(ana)).marketCards.map((c) => c.id), shown, 'las mismas, en el mismo orden')
+  await seedLive(seller, 61)
+  /* Y arriba de todo, sesenta lotes más nuevos: las 61 cartas quedan fuera de «las 60 más nuevas». */
+  for (let i = 0; i < 60; i++)
+    await pool.query(`INSERT INTO listing (usuario_id, kind, title, price, status, published) VALUES (?, 'lot', ?, 500, 'approved', NOW() + INTERVAL ? SECOND)`, [seller, `Lote ${i}`, i])
+  assert.ok((await feed(ana)).every((l) => l.kind === 'lot'))
+  const cards = (await yo(ana)).marketCards
+  assert.equal(cards.length, 61)
+  assert.deepEqual(cards.map((c) => c.cardKey), Array.from({ length: 61 }, (_, i) => `exp-1:${i + 1}`), 'lo más nuevo primero')
+  assert.ok(WANTED_LIMIT >= 300, 'el techo es por tamaño de la respuesta, no una ventana')
 })
-
 test('«ya me avisaron» es un instante por cuenta: sube y no baja, no acepta el futuro, y pide sesión', async () => {
   const ana = await register(ANA)
   const boss = await register(BOSS)

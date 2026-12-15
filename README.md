@@ -72,11 +72,25 @@ para quien quiera juntarlos. Ese dato sale sólo por las rutas con sesión. Pasa
 `canUseMarket` como las demás: si el Mercado se cierra, se cierran con él.
 
 **Lo vendido sigue a la vista.** «A la vista» es UNA regla (`ON_VIEW`, en `src/market.js`):
-lo aprobado y vigente, **más lo vendido**. Una publicación dada por vendida sigue saliendo en
+lo aprobado, **más lo vendido**. Una publicación dada por vendida sigue saliendo en
 el feed, en el catálogo de su vendedor, por su número y sin sesión, con `status: 'sold'` —el
-front le pone el cartel «Vendido»—, y **no vence**: se va cuando su dueño la borra. Una
-pausada, una vencida o una que espera revisión siguen sin verse. La tarjeta de compartir lo
-dice en `sold`.
+front le pone el cartel «Vendido»—: se va cuando su dueño la borra. Una pausada o una que
+espera revisión siguen sin verse. La tarjeta de compartir lo dice en `sold`.
+
+**Nada vence** (2026-12-14). Una publicación sigue a la vista hasta que su dueño la pausa, la
+vende o la borra. Hasta ese día se dejaba de mostrar a los 30 días, hasta que la renovaran. La
+columna `listing.expires` sigue en la tabla, pero nadie la lee ni la escribe; y el campo
+`expired` sigue viajando, siempre en falso, por las pestañas abiertas de antes del cambio.
+
+**El feed va de a páginas.** Las dos listas (`/api/market/listings` y
+`/api/market/public/listings`) aceptan `limit` (hasta `PAGE_MAX`, 300) y `offset`, y
+contestan `{ listings, more }`: `more` dice si queda otra página. Sin `limit` salen las 60
+más nuevas, que es lo que pide un front de antes. Con **`ids=1,2,3`** (hasta `IDS_MAX`, 60)
+devuelven ESAS publicaciones, sólo si están a la vista —pedir el número de una pausada o de un
+borrador no la destapa, ni con `mine`— y sin ningún número válido la lista viene vacía, no el
+feed entero. Es lo que usa la pestaña «Me faltan». Y lo que `/api/yo` manda como
+`marketCards` son todas las cartas en venta de otros (hasta `WANTED_LIMIT`, 500), no las de
+la primera página.
 
 **El catálogo de un vendedor es el feed con un filtro más**, `?seller=<número>`: lo que esa
 cuenta tiene a la vista. Cada publicación lleva ese número en `seller.id`. No hay una ruta de
@@ -92,7 +106,10 @@ de R2 (`src/photos.js`): las credenciales entran por `DBZ_FOTOS_FILE` —un arch
 variables todo lo demás anda igual, y subir una foto contesta 503.
 
 **Lo que frena a un bot**, además de los límites de registro (tres cuentas por conexión por
-día): 20 publicaciones abiertas por cuenta, 4 fotos de hasta 800 KB por publicación, **40
+día): **30 publicaciones nuevas por hora por cuenta** (`LISTINGS_PER_HOUR`: contesta 429 con
+`code: 'rate'`; cuenta las creadas en los últimos 60 minutos, estén como estén, y no hay tope
+de cuántas se tienen a la vez — fueron 20 abiertas hasta el 2026-12-14), 4 fotos de hasta
+800 KB por publicación, **300
 subidas por cuenta por día y 3000 entre todas** (contesta 429; se cuentan en `photo_upload`
 y una foto borrada sigue contando, porque la operación en el bucket ya se gastó), y la sesión
 se mira ANTES de leer el cuerpo de una foto. Son constantes en `src/market.js`. Los dos topes

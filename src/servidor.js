@@ -14,7 +14,7 @@ import { validateProfile, readProfile, saveProfile } from './profile.js'
 import { validateNotice, noticeFor, markNoticeSeen, publishNotice, repeatNotice, turnOffNotice, listNotices } from './notices.js'
 import {
   validateListing, createListing, addPhoto, removePhoto, publishListing, setListingStatus, deleteListing,
-  listListings, listPendingListings, moderateListing, findListing, listPublicListings, findPublicListing,
+  pageOfListings, listPendingListings, moderateListing, findListing, pageOfPublicListings, findPublicListing,
   shareOf, countPending, cardsOnSaleFor, markMarketSeen, PHOTO_MAX_BYTES,
 } from './market.js'
 import { createPhotoStore, readPhotoConfig } from './photos.js'
@@ -498,8 +498,9 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
   app.get('/api/market/listings', { preHandler: requireSession }, async (request, reply) => {
     if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
     /* `seller`: el catálogo de un vendedor, que es el feed con un filtro más (ver `listListings`). */
-    const { collection, kind, mine, seller } = request.query ?? {}
-    return { listings: await listListings(pool, photoStore, { viewerId: request.user.id, mine: mine === '1', collection, kind, seller }) }
+    /* De a páginas (`limit`, `offset`) o por sus números (`ids`): contesta `{ listings, more }`. */
+    const { collection, kind, mine, seller, offset, limit, ids } = request.query ?? {}
+    return pageOfListings(pool, photoStore, { viewerId: request.user.id, mine: mine === '1', collection, kind, seller, offset, limit, ids })
   })
 
   /* Una sola, por su número: es a donde llega quien abrió un enlace compartido. */
@@ -577,8 +578,8 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
      él— y `mine` ni se lee: mande lo que mande quien pregunta, la respuesta es la misma. */
   app.get('/api/market/public/listings', async (request, reply) => {
     if (!canUseMarket(null)) return reply.callNotFound()
-    const { collection, kind, seller } = request.query ?? {}
-    return { listings: await listPublicListings(pool, photoStore, { collection, kind, seller }) }
+    const { collection, kind, seller, offset, limit, ids } = request.query ?? {}
+    return pageOfPublicListings(pool, photoStore, { collection, kind, seller, offset, limit, ids })
   })
 
   app.get('/api/market/public/listings/:id', async (request, reply) => {
