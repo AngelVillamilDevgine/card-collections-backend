@@ -22,6 +22,7 @@ import { readCollection, saveCard, saveCards, replaceCollection, validateCard, v
 import { recordUserVisit, buildAdminSummary, parseCollections, readHealth, todayInArgentina } from './stats.js'
 import { recordPulse, recordVisit } from './pulse.js'
 import { parseUses, recordUses, usesSummary } from './uses.js'
+import { readGroupLink, validateGroupChange, setGroupState } from './group.js'
 import { createLimiter, WINDOW } from './limiter.js'
 import { looksLikeTestEmail, connectionKey, oneAtATime, SIGNUPS_PER_CONNECTION, SIGNUP_PATHS } from './signup.js'
 
@@ -60,7 +61,9 @@ const canUseMarket = () => true
 /* `photoStore` es dónde se guardan las fotos del Mercado (photos.js). Sale del entorno, y
    los tests le pasan uno de mentira. Si no hay —falta el secret o el dominio—, la API anda
    igual y subir una foto contesta que todavía no se puede. */
-export function createApp(pool, healthPool = pool, { photoStore = createPhotoStore(readPhotoConfig()) } = {}) {
+/* `groupLink` es el enlace de invitación al grupo de WhatsApp (group.js): sale del entorno
+   (`DBZ_GRUPO_URL`), nunca del código, y los tests le pasan uno inventado. */
+export function createApp(pool, healthPool = pool, { photoStore = createPhotoStore(readPhotoConfig()), groupLink = readGroupLink() } = {}) {
   const app = Fastify({
     bodyLimit: 2 * 1024 * 1024,
     logger: { level: process.env.DBZ_LOG ?? 'info' },
@@ -662,7 +665,26 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
     /* El front manda qué prefijos son de cada colección y cuáles de ésos se marcan pero no
        cuentan (`aparte`). Si no manda nada —o manda cualquier cosa— el panel contesta igual,
        sin partir por colección. */
-    return buildAdminSummary(pool, parseCollections(request.query?.cols, request.query?.aparte))
+    return {
+      ...(await buildAdminSummary(pool, parseCollections(request.query?.cols, request.query?.aparte))),
+      /* El enlace del grupo de WhatsApp, para el botón «Invitar» de la lista de cuentas.
+         `null` si el servicio no lo tiene configurado: el panel no ofrece invitar. */
+      groupLink,
+    }
+  })
+
+  /* EL GRUPO DE WHATSAPP (group.js): el admin anota a quién ya invitó y quién ya está, desde
+     la lista de cuentas. Sólo llegan las marcas que cambian; lo que no viene no se toca. A
+     quien no es admin, el 404 de siempre. Deja rastro en el log, como la clave provisoria:
+     es una acción sobre la cuenta de otra persona. */
+  app.post('/api/admin/group', { preHandler: requireSession }, async (request, reply) => {
+    if (!isAdmin(request.user.usuario)) return reply.callNotFound()
+    const { error, username, change } = validateGroupChange(request.body)
+    if (error) return reply.code(400).send({ error })
+    const result = await setGroupState(pool, username, change)
+    if (!result) return reply.code(404).send({ error: 'No existe esa cuenta.' })
+    request.log.info({ by: request.user.usuario, target: result.usuario, ...change }, 'grupo de WhatsApp')
+    return result
   })
 
   /* --- Cuánto se usa cada botón (uses.js) ------------------------------------ */

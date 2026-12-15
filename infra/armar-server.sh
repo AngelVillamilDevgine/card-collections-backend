@@ -214,7 +214,9 @@ if ! docker service inspect dbz-api_api >/dev/null 2>&1; then
   : "${DBZ_ADMINS:?falta DBZ_ADMINS (ver la cabecera de este archivo)}"
   CORTO=$(git -C "$REPO" rev-parse HEAD | cut -c1-12)   # el mismo nombre que le pone el despliegue
   docker image inspect "dbz-cromeros-api:$CORTO" >/dev/null 2>&1 || docker build --pull -q -t "dbz-cromeros-api:$CORTO" "$REPO" >/dev/null
-  export DBZ_DOMINIO DBZ_ORIGENES DBZ_ADMINS DBZ_IMAGEN="dbz-cromeros-api:$CORTO"
+  # DBZ_GRUPO_URL es opcional: el enlace del grupo de WhatsApp, que no está en el repo. Sin
+  # él la API anda igual y el panel no ofrece «Invitar»; se puede poner después (ver el stack).
+  export DBZ_DOMINIO DBZ_ORIGENES DBZ_ADMINS DBZ_IMAGEN="dbz-cromeros-api:$CORTO" DBZ_GRUPO_URL="${DBZ_GRUPO_URL:-}"
   docker stack deploy -c "$REPO/infra/dbz-api.stack.yml" --resolve-image never --detach=true dbz-api >/dev/null
   for _ in $(seq 1 40); do
     C=$(docker ps -qf name=dbz-api_api | head -1)

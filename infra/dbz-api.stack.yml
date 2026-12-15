@@ -62,6 +62,14 @@ services:
       #     --env-add DBZ_FOTOS_URL=https://fotos.cromeros.com.ar dbz-api_api
       DBZ_FOTOS_FILE: /run/secrets/dbz_r2_fotos
       DBZ_FOTOS_URL: "${DBZ_FOTOS_URL:-https://fotos.cromeros.com.ar}"
+      # EL GRUPO DE WHATSAPP (2026-12-15): el enlace de invitación que el panel pone en el
+      # mensaje de «Invitar» de la lista de cuentas. NO está escrito acá porque este repo es
+      # público. Se pasa en el entorno al armar el server y, en el server ya armado, a mano,
+      # porque el despliegue no re-aplica el stack:
+      #   docker service update --env-add DBZ_GRUPO_URL=<el enlace de chat.whatsapp.com> dbz-api_api
+      # Sin él todo anda igual y el panel no ofrece invitar. Si el enlace se resetea en
+      # WhatsApp, es correr ese mismo comando con el nuevo.
+      DBZ_GRUPO_URL: "${DBZ_GRUPO_URL:-}"
 
     # Un techo a los logs. El driver json-file, sin opciones, crece SIN LÍMITE, y lo
     # hace sobre el mismo disco que usa el MySQL. Tres archivos de 10 MB: 30 MB como

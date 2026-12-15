@@ -38,6 +38,10 @@ const TABLE_DEFINITIONS = [
      -- Hasta cuándo ya se le avisó de cartas en venta que le faltan: el instante (en segundos)
      -- de la publicación más nueva que vio en ese cartel. Ver market.js y addMarketSeen().
      market_seen INT UNSIGNED NOT NULL DEFAULT 0,
+     -- El grupo de WhatsApp: cuándo se le mandó la invitación (NULL = nunca) y si ya está
+     -- adentro. Los anota el admin desde el panel. Ver group.js y addGroupColumns().
+     group_invited DATETIME   NULL,
+     group_member TINYINT UNSIGNED NOT NULL DEFAULT 0,
      UNIQUE KEY usuario_unico (usuario),
      KEY alta_por_conexion (signup_net, creado)
    ) ${TABLE_OPTIONS}`,
@@ -317,7 +321,25 @@ export async function prepareSchema(pool) {
   await addSignupFrom(pool)
   await addVisitDetail(pool)
   await addMarketSeen(pool)
+  await addGroupColumns(pool)
   await seedVisits(pool)
+}
+
+/* El seguimiento del grupo de WhatsApp (2026-12-15, group.js): a quién se invitó y quién ya
+   está. Migración aparte y no sólo en el CREATE, por lo de siempre. Una nullable y la otra con
+   DEFAULT 0, para que la versión vieja —que convive con la nueva en el deploy— siga insertando
+   cuentas sin nombrarlas. Cada columna se mira por separado: si un arranque se cortara entre
+   las dos, el siguiente completa la que falta. */
+async function addGroupColumns(pool) {
+  const [rows] = await pool.query(
+    `SELECT COLUMN_NAME name FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'usuario' AND COLUMN_NAME IN ('group_invited', 'group_member')`
+  )
+  const present = new Set(rows.map((r) => r.name))
+  if (!present.has('group_invited'))
+    await pool.query('ALTER TABLE usuario ADD COLUMN group_invited DATETIME NULL')
+  if (!present.has('group_member'))
+    await pool.query('ALTER TABLE usuario ADD COLUMN group_member TINYINT UNSIGNED NOT NULL DEFAULT 0')
 }
 
 /* Hasta cuándo se le avisó a cada cuenta de las cartas en venta que le faltan (2026-12-14).

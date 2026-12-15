@@ -13,6 +13,7 @@ const toLocalTime = (col) => `CONVERT_TZ(${col}, '+00:00', '-03:00')`
 
 import { funnelSummary } from './pulse.js'
 import { toProfile } from './profile.js'
+import { GROUP_COLUMNS, toGroup } from './group.js'
 import { storageUsed, uploadsToday, STORAGE_LIMIT_BYTES, UPLOADS_PER_DAY } from './market.js'
 
 /* Cuánta gente entra en la tabla de «uno por uno». No es por el motor —se midió, y lo
@@ -594,7 +595,8 @@ export async function buildAdminSummary(pool, collections = null) {
             DATE_FORMAT(v.ultima, '%Y-%m-%d') ultima,
             COALESCE(v.dias, 0) dias,
             COALESCE(v.app, 0) app,
-            u.must_change, u.first_name, u.middle_name, u.last_name, u.whatsapp, u.province
+            u.must_change, u.first_name, u.middle_name, u.last_name, u.whatsapp, u.province,
+            ${GROUP_COLUMNS}
        FROM usuario u
        LEFT JOIN (SELECT usuario_id, COUNT(*) cartas, COALESCE(SUM(cantidad - 1), 0) repetidas
                     FROM carta GROUP BY usuario_id) k ON k.usuario_id = u.id
@@ -682,6 +684,8 @@ export async function buildAdminSummary(pool, collections = null) {
          tiene una clave provisoria que todavía no cambió. Mismo formato que /api/profile. */
       profile: toProfile(f),
       mustChange: Number(f.must_change) === 1,
+      /* El grupo de WhatsApp: cuándo se la invitó y si ya está adentro (group.js). */
+      group: toGroup(f),
     })),
   }
 }

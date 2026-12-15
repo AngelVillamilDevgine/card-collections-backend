@@ -39,6 +39,7 @@ token, nunca de la URL: no hay forma de pedir la colección de otro.
 | `PUT` | `/api/coleccion` | reemplaza todo. La usa «Restaurar una copia» |
 | `GET` | `/api/admin/resumen` | los números del panel. A quien no es admin, 404 |
 | `POST` | `/api/admin/reset-password` | clave provisoria para una cuenta. Sólo admin |
+| `POST` | `/api/admin/group` | el grupo de WhatsApp: `{usuario, invited, member}` anota que a esa cuenta ya se la invitó (con la fecha) o que ya está en el grupo. Sólo llegan las marcas que cambian; contesta cómo quedó. Sólo admin |
 | `GET` `POST` | `/api/admin/notices` | los avisos para todos: listar y publicar. `POST …/:id/repeat` lo muestra de nuevo y `POST …/:id/off` lo apaga. Sólo admin |
 | `GET` `POST` | `/api/market/listings` | el feed del Mercado (`?collection=&kind=&expansion=&mine=1`, y `?seller=<número>` para el catálogo de un vendedor) y crear un borrador |
 | `GET` | `/api/market/listings/:id` | una sola, por su número: a donde llega quien abre un enlace compartido |
@@ -121,6 +122,13 @@ cuenta tiene a la vista. Cada publicación lleva ese número en `seller.id`. No 
 una cuenta sin nada publicado no se puede saber nada —la lista viene vacía, igual que para
 una que no existe—. Un `seller` que no es un número también trae la lista vacía, no el feed
 entero.
+
+**El grupo de WhatsApp** (`src/group.js`): cada cuenta de la lista del panel trae
+`group: { invited, member }` —el día en que se la invitó, o `null`, y si ya está adentro— y
+el resumen trae `groupLink`, el enlace de invitación. Ese enlace **no está en el repo**, que es
+público: sale de `DBZ_GRUPO_URL`, y sólo se acepta si tiene la forma de un enlace de
+`chat.whatsapp.com`. Sin la variable viaja `null` y el panel no ofrece invitar; el seguimiento
+anda igual.
 
 Las fotos van a un bucket
 de R2 (`src/photos.js`): las credenciales entran por `DBZ_FOTOS_FILE` —un archivo con
