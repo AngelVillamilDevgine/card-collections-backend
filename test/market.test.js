@@ -295,6 +295,71 @@ test('los filtros del feed: por colección y por tipo', async () => {
   assert.equal((await feed(boss, '?kind=cualquiera')).length, 3, 'un filtro que no existe no filtra')
 })
 
+/* POR EXPANSIÓN (2026-12-15). Angel: «cuando selecciono una colección que se renderice otro
+   filtro (nuevo) que sea por expansión». Va en el servidor porque el feed llega de a páginas: el
+   front no puede filtrar «lo cargado». El servidor no sabe de catálogos; lo que sabe es la FORMA
+   de la clave de una carta, `<expansión>[-<variante>]:<número>`, y con eso alcanza. */
+test('el filtro por expansión: las cartas de ESA expansión, con sus variantes, y nada más', async () => {
+  const boss = await register(BOSS)
+  const ana = await register(ANA)
+  await withProfile(boss); await withProfile(ana)
+  const card = (cardKey, extra = {}) => ({ kind: 'card', title: `Carta ${cardKey}`, price: 1000, collection: 'leyenda', cardKey, ...extra })
+  const base = await live(boss, card('ley-gl1:1090'))
+  const variant = await live(boss, card('ley-gl1-mtx:1088'))
+  const full = await live(boss, card('ley-gl1f:1222')) // otra expansión, que EMPIEZA igual
+  const one = await live(boss, card('exp-1:5', { collection: 'cromeros', condition: 'bien' }))
+  const ten = await live(boss, card('exp-10:5', { collection: 'cromeros', condition: 'bien' })) // «exp-1» + «0»
+  /* Un id que es otro más un guion y MÁS de tres letras: no es una variante, es otra expansión. */
+  const extra = await live(boss, card('ley-gl1-extra:7'))
+  await live(boss, LOT)
+  await live(boss, { kind: 'sealed', title: 'Caja cerrada de Leyenda', price: 90000, collection: 'leyenda' })
+  const ids = async (query, token = boss) => (await feed(token, query)).map((l) => l.id).sort((a, b) => a - b)
+  assert.equal((await feed(boss)).length, 8)
+  assert.deepEqual(await ids('?expansion=ley-gl1-extra'), [extra])
+  assert.deepEqual(await ids('?expansion=gl1'), [], 'la cola del id de otra expansión no es esa expansión')
+  assert.deepEqual(await ids('?expansion=ley-gl'), [], 'ni un pedazo de su cabeza')
+  /* Lo que el servidor NO puede distinguir solo: «ley» traería la «ley-gl1», porque «-gl1» tiene
+     la forma de una variante. No pasa porque ninguna expansión se llama como otra más un guion y
+     hasta tres letras, y eso lo ata un test del front, que es el que conoce los catálogos. */
+  assert.deepEqual(await ids('?expansion=ley-gl1'), [base, variant], 'la base y la variante; no la «Full», ni lotes ni sellados')
+  assert.deepEqual(await ids('?expansion=ley-gl1f'), [full])
+  assert.deepEqual(await ids('?expansion=exp-1'), [one], '«exp-1» no trae la exp-10')
+  assert.deepEqual(await ids('?expansion=exp-10'), [ten])
+  assert.deepEqual(await ids('?expansion=exp-2'), [], 'una expansión sin nada en venta')
+  /* Con los demás filtros encima. */
+  assert.deepEqual(await ids('?collection=leyenda&expansion=ley-gl1'), [base, variant])
+  assert.deepEqual(await ids('?collection=cromeros&expansion=ley-gl1'), [], 'una expansión de otra colección no trae nada')
+  assert.deepEqual(await ids('?expansion=ley-gl1&kind=card'), [base, variant])
+  assert.deepEqual(await ids('?expansion=ley-gl1&kind=lot'), [], 'un lote no es de ninguna expansión')
+  assert.deepEqual(await ids(`?expansion=ley-gl1&ids=${variant},${full},${one}`), [variant], 'por sus números: «Me faltan» también filtra')
+  assert.deepEqual(await ids(`?expansion=ley-gl1&seller=${await idOf(BOSS)}`), [base, variant], 'en el catálogo de un vendedor')
+  assert.deepEqual(await ids('?expansion=ley-gl1&mine=1'), [base, variant], 'en «las mías»')
+  assert.deepEqual(await ids('?expansion=ley-gl1&mine=1', ana), [], 'y las mías son las mías')
+  /* De a páginas, con el filtro puesto. */
+  const page = (await app.inject({ method: 'GET', url: '/api/market/listings?expansion=ley-gl1&limit=1', headers: auth(boss) })).json()
+  assert.deepEqual([page.listings.length, page.more], [1, true])
+  /* Sin sesión filtra igual. */
+  assert.deepEqual((await publicFeed('?expansion=ley-gl1')).json().listings.map((l) => l.id).sort((a, b) => a - b), [base, variant])
+  assert.deepEqual((await publicFeed('?expansion=exp-1')).json().listings.map((l) => l.id), [one])
+})
+
+test('una expansión mal escrita trae la lista VACÍA, no el feed entero; y vacía es no filtrar', async () => {
+  const boss = await register(BOSS)
+  await withProfile(boss)
+  await live(boss, CARD)
+  await live(boss, LOT)
+  /* Lo que llega de la dirección es texto de cualquiera: comodines del LIKE, expresiones, mayúsculas,
+     de más de lo que mide el id de una expansión. Nada de eso puede leerse como «todas». */
+  for (const bad of ['%25', '_', 'ley-gl1%25', 'ley-%25', '.*', 'ley-gl1|exp-1', 'LEY-GL1', 'ley gl1', 'ley-gl1:1088', '-ley', 'ley-', 'ley--gl1', 'a'.repeat(35)]) {
+    const r = await app.inject({ method: 'GET', url: `/api/market/listings?expansion=${bad}`, headers: auth(boss) })
+    assert.equal(r.statusCode, 200, bad)
+    assert.deepEqual(r.json(), { listings: [], more: false }, `«${decodeURIComponent(bad)}» no es una expansión: no trae nada`)
+    assert.deepEqual((await publicFeed(`?expansion=${bad}`)).json(), { listings: [], more: false }, `sin sesión, «${decodeURIComponent(bad)}»`)
+  }
+  assert.equal((await feed(boss, '?expansion=')).length, 2, 'sin elegir expansión no se filtra')
+  assert.equal((await feed(boss, '?collection=leyenda&expansion=')).length, 1)
+})
+
 /* NO VENCEN (2026-12-14). Angel: «¿por qué después de 30 días se borran? eso no está bien». No se
    borraban —dejaban de mostrarse hasta que su dueño las renovara—, pero el efecto para quien
    busca era el mismo. Una publicación en venta sigue a la vista hasta que su dueño la pausa, la

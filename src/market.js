@@ -484,8 +484,28 @@ async function withPhotos(pool, store, rows, viewerId, { showAccount = false, co
 const wholeNumber = (value) => (/^\d{1,9}$/.test(String(value ?? '')) ? Number(value) : null)
 const NO_PAGE = { listings: [], more: false }
 
+/* POR EXPANSIÓN (2026-12-15). Angel: «cuando selecciono una colección que se renderice otro
+   filtro (nuevo) que sea por expansión». Va acá y no en el front porque el feed llega de a
+   páginas: filtrar «lo cargado» escondería las que están en la página que todavía no llegó.
+
+   EL SERVIDOR NO SABE DE CATÁLOGOS, y no le hace falta: la clave de una carta es
+   `<expansión>[-<variante>]:<número>`, con la variante de una a tres letras (collection.js),
+   así que «las cartas de esta expansión» son las claves que empiezan con su id seguido de los
+   dos puntos, o de un guion y una variante. Con eso «exp-1» no trae la «exp-10», ni «ley-gl1»
+   la «ley-gl1f». Que ningún id de expansión sea otro id más un guion y hasta tres letras lo ata
+   un test del front, que es el que conoce los catálogos.
+
+   SÓLO CARTAS: un lote o algo sellado no tiene clave, así que no es de ninguna expansión.
+
+   Y lo que llega es texto de cualquiera, que termina adentro de una expresión regular: sólo vale
+   lo que tiene la forma de un id (minúsculas, números y guiones sueltos; hasta 34, que es lo
+   que entra en una clave). Cualquier otra cosa trae la lista VACÍA —nunca el feed entero
+   diciendo que es de una expansión—, igual que un `seller` mal escrito. */
+const EXPANSION_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const EXPANSION_MAX = 34
+
 export async function pageOfListings(pool, store, {
-  viewerId, mine = false, collection = null, kind = null, seller = null, contact = true, offset, limit, ids,
+  viewerId, mine = false, collection = null, kind = null, seller = null, expansion = null, contact = true, offset, limit, ids,
 } = {}) {
   const byIds = ids !== undefined && ids !== null
   const own = mine && !byIds
@@ -504,6 +524,11 @@ export async function pageOfListings(pool, store, {
   }
   if (typeof collection === 'string' && COLLECTION_ID.test(collection)) { where.push('l.collection = ?'); params.push(collection) }
   if (KINDS.includes(kind)) { where.push('l.kind = ?'); params.push(kind) }
+  if (expansion !== null && expansion !== undefined && expansion !== '') {
+    if (typeof expansion !== 'string' || expansion.length > EXPANSION_MAX || !EXPANSION_ID.test(expansion)) return NO_PAGE
+    where.push('l.card_key REGEXP ?')
+    params.push(`^${expansion}(-[a-z0-9]{1,3})?:[0-9]+$`)
+  }
   const asked = wholeNumber(limit)
   const size = byIds ? IDS_MAX : asked ? Math.min(asked, PAGE_MAX) : FEED_LIMIT
   const skip = byIds ? 0 : wholeNumber(offset) ?? 0
@@ -603,8 +628,8 @@ export async function findListing(pool, store, listingId, { viewerId, admin = fa
        provincia; el mail, como siempre, nunca.
    Lo demás es lo que su dueño escribió para que se vea: título, descripción, precio y fotos
    (que ya eran públicas por su dirección). */
-export const pageOfPublicListings = (pool, store, { collection = null, kind = null, seller = null, offset, limit, ids } = {}) =>
-  pageOfListings(pool, store, { viewerId: null, collection, kind, seller, contact: false, offset, limit, ids })
+export const pageOfPublicListings = (pool, store, { collection = null, kind = null, seller = null, expansion = null, offset, limit, ids } = {}) =>
+  pageOfListings(pool, store, { viewerId: null, collection, kind, seller, expansion, contact: false, offset, limit, ids })
 
 export const listPublicListings = async (pool, store, options) => (await pageOfPublicListings(pool, store, options)).listings
 

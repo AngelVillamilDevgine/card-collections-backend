@@ -40,10 +40,10 @@ token, nunca de la URL: no hay forma de pedir la colección de otro.
 | `GET` | `/api/admin/resumen` | los números del panel. A quien no es admin, 404 |
 | `POST` | `/api/admin/reset-password` | clave provisoria para una cuenta. Sólo admin |
 | `GET` `POST` | `/api/admin/notices` | los avisos para todos: listar y publicar. `POST …/:id/repeat` lo muestra de nuevo y `POST …/:id/off` lo apaga. Sólo admin |
-| `GET` `POST` | `/api/market/listings` | el feed del Mercado (`?collection=&kind=&mine=1`, y `?seller=<número>` para el catálogo de un vendedor) y crear un borrador |
+| `GET` `POST` | `/api/market/listings` | el feed del Mercado (`?collection=&kind=&expansion=&mine=1`, y `?seller=<número>` para el catálogo de un vendedor) y crear un borrador |
 | `GET` | `/api/market/listings/:id` | una sola, por su número: a donde llega quien abre un enlace compartido |
 | `PUT` | `/api/market/listings/:id` | **editarla**: los mismos campos que al crearla, y contesta cómo quedó. Sólo su dueño, y sólo mientras está viva (borrador, en revisión, publicada o pausada) |
-| `GET` | `/api/market/public/listings` | **sin sesión**: el feed de lo que está a la vista —lo publicado y vigente, y lo vendido— (`?collection=&kind=&seller=`). Del vendedor, su número, el nombre de pila y la provincia; **el WhatsApp no viaja** |
+| `GET` | `/api/market/public/listings` | **sin sesión**: el feed de lo que está a la vista —lo publicado y vigente, y lo vendido— (`?collection=&kind=&expansion=&seller=`). Del vendedor, su número, el nombre de pila y la provincia; **el WhatsApp no viaja** |
 | `GET` | `/api/market/public/listings/:id` | **sin sesión**: una que está a la vista, por su número, con lo mismo. Lo que no, 404 |
 | `GET` | `/api/market/share/:id` | **sin sesión**: título, precio, portada y si ya se vendió (`sold`) de una que está a la vista, para armar la vista previa al compartirla. Nada del vendedor |
 | `POST` | `/api/market/listings/:id/photos` | una foto, como la imagen pelada (`Content-Type: image/jpeg`). Hasta 4; también a una que ya salió, mientras se pueda editar |
@@ -105,6 +105,15 @@ borrador no la destapa, ni con `mine`— y sin ningún número válido la lista 
 feed entero. Es lo que usa la pestaña «Me faltan». Y lo que `/api/yo` manda como
 `marketCards` son todas las cartas en venta de otros (hasta `WANTED_LIMIT`, 500), no las de
 la primera página.
+
+**Por expansión** (2026-12-15): `?expansion=<id>` trae las CARTAS de esa expansión, en
+cualquiera de las dos listas y con los demás filtros encima. El servidor no conoce los
+catálogos: lo que sabe es la forma de la clave de una carta,
+`<expansión>[-<variante>]:<número>`, así que busca las claves que empiezan con ese id seguido
+de los dos puntos o de un guion y una variante (de una a tres letras). Un lote o algo sellado
+no tiene clave: no es de ninguna expansión. Un id mal escrito —lo que no tiene la forma de un
+id— trae la lista vacía, nunca el feed entero. Que ningún id de expansión se confunda con otro
+lo ata un test del front, que es el que conoce los catálogos.
 
 **El catálogo de un vendedor es el feed con un filtro más**, `?seller=<número>`: lo que esa
 cuenta tiene a la vista. Cada publicación lleva ese número en `seller.id`. No hay una ruta de

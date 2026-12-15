@@ -499,8 +499,9 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
     if (!canUseMarket(request.user.usuario)) return reply.callNotFound()
     /* `seller`: el catálogo de un vendedor, que es el feed con un filtro más (ver `listListings`). */
     /* De a páginas (`limit`, `offset`) o por sus números (`ids`): contesta `{ listings, more }`. */
-    const { collection, kind, mine, seller, offset, limit, ids } = request.query ?? {}
-    return pageOfListings(pool, photoStore, { viewerId: request.user.id, mine: mine === '1', collection, kind, seller, offset, limit, ids })
+    /* `expansion`: las cartas de una expansión (ver `EXPANSION_ID`, en market.js). */
+    const { collection, kind, mine, seller, expansion, offset, limit, ids } = request.query ?? {}
+    return pageOfListings(pool, photoStore, { viewerId: request.user.id, mine: mine === '1', collection, kind, seller, expansion, offset, limit, ids })
   })
 
   /* Una sola, por su número: es a donde llega quien abrió un enlace compartido. */
@@ -592,8 +593,8 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
      él— y `mine` ni se lee: mande lo que mande quien pregunta, la respuesta es la misma. */
   app.get('/api/market/public/listings', async (request, reply) => {
     if (!canUseMarket(null)) return reply.callNotFound()
-    const { collection, kind, seller, offset, limit, ids } = request.query ?? {}
-    return pageOfPublicListings(pool, photoStore, { collection, kind, seller, offset, limit, ids })
+    const { collection, kind, seller, expansion, offset, limit, ids } = request.query ?? {}
+    return pageOfPublicListings(pool, photoStore, { collection, kind, seller, expansion, offset, limit, ids })
   })
 
   app.get('/api/market/public/listings/:id', async (request, reply) => {
