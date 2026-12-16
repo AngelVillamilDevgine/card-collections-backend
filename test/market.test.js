@@ -1540,6 +1540,20 @@ test('lo que está en venta no es una ventana de 60: una carta más vieja que la
   assert.deepEqual(cards.map((c) => c.cardKey), Array.from({ length: 61 }, (_, i) => `exp-1:${i + 1}`), 'lo más nuevo primero')
   assert.ok(WANTED_LIMIT >= 300, 'el techo es por tamaño de la respuesta, no una ventana')
 })
+/* «LAS MÍAS» ES EL CATÁLOGO PROPIO (2026-12-16). Angel: «quiero que el botón "Las mías" me mande
+   directamente ahí». La dirección de un catálogo lleva el número de la cuenta (`/p?v=<número>`),
+   y hasta ese día la app no sabía el suyo: lo sacaba de una publicación propia ya a la vista, así
+   que sin ninguna no había a dónde ir. Hoy /api/yo lo dice, y es el MISMO número que lleva cada
+   publicación en `seller.id`. */
+test('/api/yo dice el número de la cuenta, y es el que llevan sus publicaciones como vendedor', async () => {
+  const ana = await register(ANA)
+  await withProfile(ana)
+  const me = (await yo(ana)).id
+  assert.equal(me, await idOf(ANA))
+  assert.ok(Number.isInteger(me) && me > 0)
+  await live(ana)
+  assert.equal((await feed(ana, '?mine=1'))[0].seller.id, me, 'el número de la cuenta es el de su catálogo')
+})
 test('«ya me avisaron» es un instante por cuenta: sube y no baja, no acepta el futuro, y pide sesión', async () => {
   const ana = await register(ANA)
   const boss = await register(BOSS)

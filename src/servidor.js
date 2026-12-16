@@ -414,6 +414,11 @@ export function createApp(pool, healthPool = pool, { photoStore = createPhotoSto
     const onSale = market ? await cardsOnSaleFor(pool, request.user.id).catch(() => null) : null
     return {
       usuario: request.user.usuario,
+      /* EL NÚMERO DE LA CUENTA (2026-12-16): es el que lleva cada publicación en `seller.id` y el
+         que arma la dirección del catálogo propio (`/p?v=<número>`), adonde lleva «Las mías».
+         Hasta ese día la app lo sacaba de una publicación propia ya a la vista: sin ninguna, no
+         había a dónde ir. */
+      id: request.user.id,
       admin,
       mustChange: Number(request.user.must_change) === 1,
       /* EL NOMBRE, si lo cargó en «Mi perfil» (2026-12-09). Angel: «cuando despliego el chip,

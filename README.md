@@ -30,7 +30,7 @@ token, nunca de la URL: no hay forma de pedir la colección de otro.
 | `POST` | `/api/sesion` | entrar. Mismo cuerpo, misma respuesta |
 | `DELETE` | `/api/sesion` | salir: borra la sesión del servidor |
 | `PUT` | `/api/clave` | cambiar la clave; cierra las otras sesiones de la cuenta |
-| `GET` | `/api/yo` | la cuenta del token: `{usuario, admin, mustChange, market}`, más `notice` si hay un aviso que no vio (y la salud, si es admin) |
+| `GET` | `/api/yo` | la cuenta del token: `{usuario, id, admin, mustChange, market}`, más `notice` si hay un aviso que no vio (y la salud, si es admin). `id` es el número de la cuenta: el de su catálogo del Mercado (`/p?v=<id>`) |
 | `GET` `PUT` | `/api/profile` | el perfil: nombre, WhatsApp y provincia |
 | `POST` | `/api/notice/seen` | `{id}` — deja anotado que esa cuenta ya vio el aviso |
 | `GET` | `/api/coleccion` | `{estados, cantidades}` |
